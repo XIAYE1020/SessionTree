@@ -1,0 +1,23 @@
+{
+  "name": "session-tree-monorepo",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Tree-structured academic research discussion tool for AI coding and research agents (Antigravity and beyond).",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "typecheck": "pnpm -r exec tsc --noEmit",
+    "test": "vitest run",
+    "build": "node scripts/build-plugin.mjs",
+    "install:agy": "node scripts/install-antigravity-plugin.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.7"
+  }
+}

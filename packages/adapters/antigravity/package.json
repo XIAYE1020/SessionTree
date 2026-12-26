@@ -1,0 +1,15 @@
+{
+  "name": "@session-tree/adapter-antigravity",
+  "version": "0.2.0",
+  "description": "Antigravity ConversationService adapter and lifecycle hooks for SessionTree.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "dependencies": {
+    "@session-tree/core": "workspace:*"
+  }
+}

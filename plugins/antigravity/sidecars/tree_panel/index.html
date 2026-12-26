@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SessionTree</title>
+  <script src="/preload.js"></script>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="app" class="shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="ws-row">
+        <span class="brand-dot" aria-hidden="true">🌳</span>
+        <select id="ws-select" class="ws-select" title="切换工作区"></select>
+      </div>
+      <div class="top-actions">
+        <button id="btn-new-root" class="icon-btn" title="新建根问题">+Root</button>
+        <button id="btn-open-md" class="icon-btn hidden" title="在侧边栏打开 .session-tree/TREE.md">TREE.md</button>
+        <button id="btn-refresh" class="icon-btn" title="立即刷新并巡检对话存活状态">⟳</button>
+      </div>
+    </header>
+
+    <!-- Inline Create Root Drawer -->
+    <section id="create-root-drawer" class="drawer-form hidden">
+      <div class="form-title">新建根问题节点</div>
+      <input id="root-title-input" class="field" type="text" placeholder="简短标题（例如：稀疏注意力 PDE 收敛阶）" />
+      <textarea id="root-question-input" class="field textarea" rows="2" placeholder="完整科研问题描述与目标..."></textarea>
+      <label class="checkbox-row">
+        <input id="root-bind-current" type="checkbox" checked />
+        <span>将当前打开的对话绑定为此根节点</span>
+      </label>
+      <div class="form-actions">
+        <button id="btn-submit-root" class="btn primary">创建根问题</button>
+        <button id="btn-cancel-root" class="btn">取消</button>
+      </div>
+    </section>
+
+    <!-- Filter & Search Bar -->
+    <section id="filter-bar" class="filter-bar hidden">
+      <div id="filter-chips" class="chips"></div>
+      <input id="search-input" class="search-field" type="search" placeholder="搜索编号、问题标题或结论..." />
+    </section>
+
+    <!-- Main Tree Canvas -->
+    <main id="tree-canvas" class="tree-canvas">
+      <div id="loading-state" class="empty-state">正在加载问题树...</div>
+      <div id="empty-state" class="empty-state hidden"></div>
+      <div id="tree-list" class="tree-list hidden"></div>
+    </main>
+
+    <!-- Bottom Node Detail Inspector -->
+    <aside id="inspector" class="inspector hidden"></aside>
+
+    <!-- Non-blocking Toast -->
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

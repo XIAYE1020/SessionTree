@@ -1,0 +1,11 @@
+node_modules/
+dist/
+*.tsbuildinfo
+.DS_Store
+Thumbs.db
+coverage/
+plugins/antigravity/dist/
+plugins/antigravity/skills/
+plugins/antigravity/sidecars/tree_panel/main.mjs
+.session-tree/
+.session-tree-test-tmp/

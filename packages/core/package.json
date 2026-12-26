@@ -1,0 +1,15 @@
+{
+  "name": "@session-tree/core",
+  "version": "0.2.0",
+  "description": "Core tree data model, atomic store, Markdown exporter, and context replay builder for SessionTree.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "dependencies": {
+    "zod": "^3.24.2"
+  }
+}

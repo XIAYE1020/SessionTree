@@ -1,0 +1,18 @@
+{
+  "session-tree-lifecycle": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./dist/hook-cli.mjs",
+        "timeout": 10
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./dist/hook-cli.mjs",
+        "timeout": 10
+      }
+    ]
+  }
+}

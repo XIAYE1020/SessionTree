@@ -1,0 +1,12 @@
+{
+  "name": "session-tree",
+  "displayName": "SessionTree",
+  "version": "0.2.0",
+  "description": "Tree-structured academic research discussions: branch subquestions into independent conversations (/subq), write conclusions back (/back), and navigate the inquiry tree (/tree).",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "/tree init 初始化当前科研主线问题并建立问题树",
+    "/subq 将当前讨论中的旁支子问题分叉到独立子对话",
+    "/tree 查看整棵科研问题树与各节点结论状态"
+  ]
+}
