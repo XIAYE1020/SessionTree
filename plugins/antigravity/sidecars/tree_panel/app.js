@@ -47,8 +47,6 @@
     state.snap?.conversationId ||
     '';
   const isEmbeddedInHostFrame = () => Boolean(window.parent && window.parent !== window);
-  const canToggleConversation = () =>
-    typeof window.sidecar?.ui?.toggleConversation === 'function' || isEmbeddedInHostFrame();
 
   async function readHostWorkspaceUris() {
     try {
@@ -73,6 +71,7 @@
     searchQuery: '',
     editingConclusion: false,
     addingBranchChild: false,
+    revealBranch: null,
     manualCopyText: '',
     confirmDeleteNodeId: '',
     busyAction: false,
@@ -198,11 +197,15 @@
     toastTimer = setTimeout(() => el.classList.add('hidden'), ms);
   }
 
-  function switchConversation(convId) {
+  async function switchConversation(convId) {
     if (!convId) return;
     if (typeof window.sidecar?.ui?.toggleConversation === 'function') {
-      window.sidecar.ui.toggleConversation(convId);
-      return;
+      try {
+        const switched = await window.sidecar.ui.toggleConversation(convId);
+        if (switched !== false) return true;
+      } catch {
+        // Fall through to the iframe bridge, without repeating the create request.
+      }
     }
     if (isEmbeddedInHostFrame()) {
       window.parent.postMessage(
@@ -214,9 +217,33 @@
       );
       return;
     }
-    void copyTextToClipboard(`conversation://${convId}`);
-    showToast('已复制对话跳转链接 conversation://' + convId.slice(0, 8));
+    const copied = await copyTextToClipboard(`conversation://${convId}`);
+    showToast(copied ? '已复制对话跳转链接' : '无法自动切换，请在 Antigravity 中打开该对话。');
   }
+
+  // A web launch may arrive while the tree is hidden or has no workspace.
+  async function receiveWebSwitch() {
+    try {
+      if (!window.sidecar?.ui?.toggleConversation && !isEmbeddedInHostFrame()) return;
+      const response = await sidecarFetch('/api/web-switch', {
+        method: 'GET', headers: { 'X-Sidecar-Background-Poll': '1' },
+      });
+      const { request } = await response.json();
+      if (!request) return;
+      const accepted = await switchConversation(request.sessionId);
+      if (accepted) {
+        // Reopening the current chat from the web should also leave manual browsing.
+        followConversation();
+        void pollTree({ background: false });
+      }
+      await postJson('/api/web-switch-result', { key: request.key, accepted: accepted === true });
+    } catch {
+      // The host may dispose the iframe as soon as it switches to the destination.
+    } finally {
+      setTimeout(receiveWebSwitch, 1100);
+    }
+  }
+  setTimeout(receiveWebSwitch, 300);
 
   function openWorkspaceFile(workspacePath, relPath) {
     if (!workspacePath || !relPath) return;
@@ -252,17 +279,30 @@
     return res.json();
   }
 
-  // Pause polling when sidecar tab is collapsed (0x0 iframe)
+  function followConversation() {
+    if (!state.selectedWorkspace) return;
+    state.selectedWorkspace = '';
+    state.etag = '';
+  }
+
+  // Antigravity can reuse an iframe per conversation. When the user returns,
+  // its conversationId is unchanged even though the pane was hidden in between.
+  let offscreen = false;
   const isPaneHidden = () =>
-    document.hidden || window.innerWidth === 0 || window.innerHeight === 0;
+    offscreen || document.hidden || window.innerWidth === 0 || window.innerHeight === 0;
 
   let pollInFlight = false;
+  let refreshPending = false;
   let pollTimer = 0;
   const POLL_MS = 1600;
 
   async function pollTree({ forceReconcile = false, background = true } = {}) {
-    if (pollInFlight) return;
+    if (pollInFlight) {
+      if (!background) refreshPending = true;
+      return;
+    }
     if (background && isPaneHidden()) {
+      followConversation();
       scheduleNextPoll();
       return;
     }
@@ -273,8 +313,10 @@
       const hostUris = await readHostWorkspaceUris();
       const qs = new URLSearchParams();
       const convId = currentConversationId();
+      if (convId !== state.snap?.conversationId) followConversation();
+      const selectedWorkspace = state.selectedWorkspace;
       if (convId) qs.set('conversationId', convId);
-      if (state.selectedWorkspace) qs.set('workspace', state.selectedWorkspace);
+      if (selectedWorkspace) qs.set('workspace', selectedWorkspace);
       if (hostUris.length > 0) qs.set('workspaceUris', hostUris.join('|'));
       if (state.etag && !forceReconcile) qs.set('etag', state.etag);
       if (forceReconcile) qs.set('forceReconcile', '1');
@@ -286,6 +328,10 @@
       const res = await sidecarFetch(`/api/tree?${qs.toString()}`, init);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const snap = await res.json();
+      if (convId !== currentConversationId() || selectedWorkspace !== state.selectedWorkspace) {
+        refreshPending = true;
+        return;
+      }
 
       // Auto-reload persistent keep-alive iframe when UI static assets on disk are updated
       if (snap.uiBuildHash) {
@@ -298,6 +344,13 @@
 
       if (!snap.unchanged) {
         const prevActive = state.snap?.activeNodeId;
+        if (state.snap?.workspacePath !== snap.workspacePath) {
+          state.selectedNodeId = '';
+          state.editingConclusion = false;
+          state.addingBranchChild = false;
+          state.confirmDeleteNodeId = '';
+          state.manualCopyText = '';
+        }
         state.etag = snap.etag || '';
         state.snap = snap;
 
@@ -305,19 +358,32 @@
           showToast(`检测到 ${snap.recentDetachedCount} 个已删除对话，已自动解绑并保留节点结论`);
         }
 
-        // Auto-select current active conversation's node on first load or when user switches conversations
-        if (
-          snap.activeNodeId &&
-          (!state.selectedNodeId || (snap.activeNodeId !== prevActive && !state.editingConclusion))
-        ) {
-          state.selectedNodeId = snap.activeNodeId;
-        }
         // Clear selection if node was deleted
         if (state.selectedNodeId && (!snap.tree || !snap.tree.nodes[state.selectedNodeId])) {
           state.selectedNodeId = '';
         }
 
+        const reveal = state.revealBranch;
+        const created = reveal && snap.tree?.treeId === reveal.treeId && snap.tree.nodes[reveal.nodeId];
+        const followActive = snap.activeNodeId && !$('branch-dialog').open &&
+          (!state.selectedNodeId || (snap.activeNodeId !== prevActive && !state.editingConclusion));
+        const target = created || (followActive && snap.tree?.nodes[snap.activeNodeId]);
+        if (target) {
+          state.selectedNodeId = target.id;
+          if (created) state.revealBranch = null;
+          for (let parent = target.parentId; parent; parent = snap.tree.nodes[parent]?.parentId) {
+            state.collapsed.delete(parent);
+          }
+          if (!nodeMatchesFilter(target, snap.nodeUiMeta?.[target.id])) {
+            state.searchQuery = $('search-input').value = '';
+            state.statusFilter = 'all';
+          }
+        }
         renderAll();
+        if (target) {
+          $('tree-list').querySelector('.node-row.is-selected')?.scrollIntoView({ block: 'nearest' });
+          $('inspector').scrollTop = 0;
+        }
       } else if (forceReconcile) {
         showToast('问题树与会话状态已是最新');
       }
@@ -326,7 +392,12 @@
     } finally {
       pollInFlight = false;
       $('btn-refresh').classList.remove('spinning');
-      scheduleNextPoll();
+      if (refreshPending) {
+        refreshPending = false;
+        void pollTree({ background: false });
+      } else {
+        scheduleNextPoll();
+      }
     }
   }
 
@@ -335,12 +406,20 @@
     pollTimer = setTimeout(() => pollTree({ background: true }), POLL_MS);
   }
 
-  window.addEventListener('resize', () => {
-    if (!isPaneHidden()) pollTree({ background: true });
-  });
-  document.addEventListener('visibilitychange', () => {
-    if (!isPaneHidden()) pollTree({ background: true });
-  });
+  function paneVisibilityChanged() {
+    if (isPaneHidden()) followConversation();
+    else void pollTree({ background: true });
+  }
+  window.addEventListener('resize', paneVisibilityChanged);
+  document.addEventListener('visibilitychange', paneVisibilityChanged);
+  if (window.IntersectionObserver) {
+    new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        offscreen = !entry.isIntersecting;
+        paneVisibilityChanged();
+      }
+    }).observe(document.documentElement);
+  }
 
   // ---------------- Rendering ----------------
 
@@ -521,7 +600,7 @@
     const isCurrent = node.id === snap.activeNodeId;
     const childCount = (node.childIds || []).length;
     const activeConv = currentConversationId();
-    const currentConvUnbound = Boolean(activeConv && !snap.activeNodeId);
+    const currentConvUnbound = Boolean(activeConv && !snap.activeNodeId && !snap.historicalNodeId);
 
     const deletedBanner = meta.sessionDeleted
       ? `<div class="alert-banner">⚠️ 原关联对话已被你删除，但该节点的问题、背景与结论已完整保留。可点击下方<strong>「一键新建续接对话」</strong>恢复讨论。</div>`
@@ -550,11 +629,22 @@
            </div>`
         : '';
 
+    const binding = node.sessions.find(s => s.status === 'active');
+    const history = node.sessions.filter(s => s.status === 'historical').reverse();
+    const hostNames = { codex: 'Codex', antigravity: 'Antigravity' };
+    const historyHtml = history.map(s => {
+      const attrs = `data-agent="${esc(s.agentType)}" data-session="${esc(s.sessionId)}"`;
+      return `<div class="history-row"><span title="${esc(s.sessionId)}">${esc(hostNames[s.agentType] || s.agentType)} · ${esc(new Date(s.boundAt).toLocaleString())}</span>
+        ${hostNames[s.agentType] ? `<button class="btn" data-action="open" ${attrs}>查看</button>
+        <button class="btn" data-action="restore" ${attrs}>恢复为当前</button>` : ''}</div>`;
+    }).join('');
     let primaryConvBtn = '';
     if (meta.activeSessionId) {
       primaryConvBtn = isCurrent
         ? `<button class="btn" disabled>💬 当前正在此对话中</button>`
         : `<button class="btn primary" data-action="jump" data-conv="${esc(meta.activeSessionId)}">💬 切换到此对话</button>`;
+    } else if (binding) {
+      primaryConvBtn = `<button class="btn primary" data-action="open" data-agent="${esc(binding.agentType)}">打开 ${esc(hostNames[binding.agentType] || binding.agentType)}</button>`;
     } else {
       primaryConvBtn = `<button class="btn primary" data-action="resume" data-node="${esc(node.id)}" ${state.busyAction ? 'disabled' : ''}>💬 一键新建续接对话</button>`;
       if (currentConvUnbound) {
@@ -562,6 +652,9 @@
       }
     }
 
+    const nextAgent = binding?.agentType === 'codex' ? 'antigravity' : 'codex';
+    primaryConvBtn += ` <button class="btn" data-action="switch" data-agent="${nextAgent}" ${state.busyAction ? 'disabled' : ''}>
+      ${binding ? '切换到 ' : '新建 '}${hostNames[nextAgent]} 对话</button>`;
     const attachBranchBtn = currentConvUnbound
       ? `<button class="btn" data-action="toggle-branch-here" data-node="${esc(node.id)}">🌿 将当前对话挂为子问题</button>`
       : '';
@@ -587,6 +680,8 @@
     el.innerHTML = `
       <div class="insp-head">
         <div class="insp-title">[${esc(node.displayCode)}] ${esc(node.title)}</div>
+        <button class="btn branch-btn" data-action="branch" data-node="${esc(node.id)}"
+          aria-haspopup="dialog" ${state.busyAction ? 'disabled' : ''}>🌿 分叉子问题</button>
         <button id="btn-close-insp" class="close-btn" title="收起详情">✕</button>
       </div>
 
@@ -623,6 +718,7 @@
       ${refsBlock}
 
       ${branchHereDrawer}
+      ${history.length ? `<details class="insp-section"><summary>历史对话 · ${history.length}</summary>${historyHtml}</details>` : ''}
 
       ${
         state.manualCopyText
@@ -646,6 +742,102 @@
   }
 
   // ---------------- Event Handlers ----------------
+
+  const branchDialog = $('branch-dialog');
+  const branchInput = $('branch-question');
+  const branchSubmit = $('btn-submit-branch');
+  let branchTarget;
+  function sourceKey(node) {
+    const s = node?.sessions.find(s => s.status === 'active');
+    return s ? s.agentType + ':' + s.sessionId : '';
+  }
+  function refreshBranchHint() {
+    const source = branchTarget?.agent;
+    const cross = source && source !== $('branch-agent').value;
+    $('branch-node-only-option').hidden = !cross;
+    $('branch-hint').textContent = (source && !cross ? '原生 Fork，继承父对话历史。'
+      : cross && !$('branch-node-only').checked ? '压缩当前对话，在目标 Agent 新建对话。' : '新建对话，带入节点资料。')
+      + 'Enter 创建，Shift+Enter 换行。';
+  }
+  $('branch-agent').addEventListener('change', refreshBranchHint);
+  $('branch-node-only').addEventListener('change', refreshBranchHint);
+
+  function openBranchDialog(parentId) {
+    const snap = state.snap;
+    const parent = snap?.tree?.nodes[parentId];
+    if (!parent || state.busyAction) return;
+    // Keep the original parent even if the user changes active chat while typing.
+    const agent = parent.sessions.find(s => s.status === 'active')?.agentType;
+    branchTarget = { workspacePath: snap.workspacePath, treeId: snap.tree.treeId, parentId, agent, expectedSource: sourceKey(parent) };
+    $('branch-agent').value = agent === 'codex' ? 'codex' : 'antigravity';
+    $('branch-node-only').checked = false;
+    $('branch-parent').textContent = `父问题 [${parent.displayCode}] ${parent.title}`;
+    refreshBranchHint();
+    $('branch-error').hidden = true;
+    branchInput.value = '';
+    branchSubmit.disabled = true;
+    branchDialog.showModal();
+    branchInput.focus();
+  }
+
+  branchInput.addEventListener('input', () => {
+    branchSubmit.disabled = branchInput.readOnly || !branchInput.value.trim();
+    $('branch-error').hidden = true;
+  });
+  branchInput.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    if (!event.repeat) branchSubmit.click();
+  });
+  $('btn-cancel-branch').addEventListener('click', () => branchDialog.close());
+  branchDialog.addEventListener('cancel', (event) => {
+    if (branchInput.readOnly) event.preventDefault();
+  });
+
+  function setBranchBusy(busy) {
+    $('branch-agent').disabled = $('branch-node-only').disabled = busy;
+    branchInput.readOnly = busy;
+    $('btn-cancel-branch').disabled = busy;
+    branchSubmit.disabled = busy || !branchInput.value.trim();
+    branchSubmit.textContent = busy ? '正在创建…' : '创建并切换';
+  }
+
+  // A sandboxed Sidecar iframe can block form submission before a submit event fires.
+  branchSubmit.addEventListener('click', async () => {
+    const question = branchInput.value.trim();
+    if (!question || branchInput.readOnly || !branchDialog.open) return;
+    const { workspacePath, treeId, parentId } = branchTarget;
+    setBranchBusy(true);
+    $('branch-error').hidden = true;
+    try {
+      if (state.snap?.workspacePath !== workspacePath || state.snap?.tree?.treeId !== treeId ||
+          !state.snap.tree.nodes[parentId]) {
+        throw new Error('工作区或父节点已变更，请重新选择父节点。');
+      }
+      const res = await postJson('/api/branch-subquestion', {
+        workspacePath, treeId, parentNodeRef: parentId, question,
+        agent: $('branch-agent').value, expectedSource: branchTarget.expectedSource,
+        nodeOnly: !$('branch-node-only-option').hidden && $('branch-node-only').checked,
+      });
+      if (!res.ok || !res.newSessionId) throw new Error(res.error || '未能创建独立对话。');
+      branchDialog.close();
+      state.editingConclusion = state.addingBranchChild = false;
+      state.manualCopyText = state.confirmDeleteNodeId = '';
+      state.revealBranch = { treeId, nodeId: res.nodeId };
+      state.etag = '';
+      showToast(`已创建子问题 [${res.displayCode}]`);
+      // Switching should not wait for the next liveness sweep to finish.
+      if (res.agent === 'codex') showToast(res.navigation.message);
+      else void switchConversation(res.newSessionId);
+      void pollTree({ background: false });
+    } catch (err) {
+      $('branch-error').textContent = err.message || '创建失败，请重试。';
+      $('branch-error').hidden = false;
+    } finally {
+      setBranchBusy(false);
+      if (branchDialog.open) branchInput.focus();
+    }
+  });
 
   $('ws-select').addEventListener('change', (e) => {
     state.selectedWorkspace = e.target.value;
@@ -752,6 +944,7 @@
       state.confirmDeleteNodeId = '';
       renderTreeNodes(state.snap);
       renderInspector(state.snap);
+      $('inspector').scrollTop = 0;
     }
   });
 
@@ -875,6 +1068,40 @@
     if (!actionBtn) return;
     const action = actionBtn.dataset.action;
     const ws = state.snap?.workspacePath;
+
+    if (action === 'branch') {
+      openBranchDialog(actionBtn.dataset.node);
+      return;
+    }
+
+    if (['open', 'restore', 'switch'].includes(action)) {
+      if (!ws || state.busyAction) return;
+      const { agent, session } = actionBtn.dataset;
+      const nodeRef = state.selectedNodeId;
+      const treeId = state.snap.tree.treeId;
+      const expectedSource = sourceKey(state.snap.tree.nodes[nodeRef]);
+      const submit = nodeOnly => postJson('/api/session', {
+        workspacePath: ws, treeId, nodeRef, action, agent, sessionId: session, nodeOnly, expectedSource,
+      });
+      state.busyAction = true;
+      actionBtn.disabled = true;
+      try {
+        let res = await submit(false);
+        if (!res.ok && action === 'switch' && res.error?.includes('仅用节点资料') &&
+            window.confirm('无法读取当前对话摘要。仅用节点资料新建对话吗？')) res = await submit(true);
+        if (!res.ok) throw new Error(res.error);
+        if (res.agent === 'codex') showToast(res.navigation.message);
+        else await switchConversation(res.newSessionId);
+        state.etag = '';
+        await pollTree({ background: false });
+      } catch (err) {
+        showToast(err.message || '对话操作失败');
+      } finally {
+        state.busyAction = false;
+        if (state.snap) renderInspector(state.snap);
+      }
+      return;
+    }
 
     if (action === 'jump') {
       switchConversation(actionBtn.dataset.conv);

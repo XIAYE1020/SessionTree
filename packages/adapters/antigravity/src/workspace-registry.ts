@@ -1,8 +1,10 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { mkdir } from 'node:fs/promises';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SessionTreeStore, findNodeBySessionId, writeFileAtomic } from '@session-tree/core';
+import {
+  SessionTreeStore, findNodeBySessionId, withTreeWriteLock, writeFileAtomic,
+  type QuestionNode, type SessionTreeDocument,
+} from '@session-tree/core';
 import { resolveDefaultPluginDataDir } from './runtime-endpoint.js';
 
 export interface WorkspaceEntry {
@@ -83,48 +85,29 @@ export async function recordWorkspaceContext(opts: RecordWorkspaceOptions): Prom
 
   try {
     const dir = resolveDefaultPluginDataDir(opts.pluginDataDir);
-    await mkdir(dir, { recursive: true });
-
-    const current = loadWorkspaceRegistry(dir);
-    const now = new Date().toISOString();
-
-    const filteredWs = current.workspaces.filter(
-      (w) => !sameWorkspacePath(w.workspacePath, normWs),
-    );
-    const workspaces = [{ workspacePath: normWs, lastSeenAt: now }, ...filteredWs].slice(
-      0,
-      MAX_WORKSPACES,
-    );
-
-    const convEntries = Object.entries(current.conversationToWorkspace);
-    const convId = opts.conversationId?.trim();
-    if (convId) {
-      const idx = convEntries.findIndex(([k]) => k === convId);
-      if (idx >= 0) convEntries.splice(idx, 1);
-      convEntries.push([convId, normWs]);
-    }
-    const conversationToWorkspace = Object.fromEntries(
-      convEntries.slice(-MAX_CONVERSATION_MAPPINGS),
-    );
-
-    const projEntries = Object.entries(current.projectToWorkspace);
-    const projId = opts.projectId?.trim();
-    if (projId) {
-      const idx = projEntries.findIndex(([k]) => k === projId);
-      if (idx >= 0) projEntries.splice(idx, 1);
-      projEntries.push([projId, normWs]);
-    }
-    const projectToWorkspace = Object.fromEntries(
-      projEntries.slice(-MAX_PROJECT_MAPPINGS),
-    );
-
-    const next: WorkspaceRegistryData = {
-      workspaces,
-      conversationToWorkspace,
-      projectToWorkspace,
-    };
-
-    await writeFileAtomic(join(dir, REGISTRY_FILENAME), `${JSON.stringify(next, null, 2)}\n`);
+    // The web server, MCP, hooks and Sidecar are separate writers. Atomic rename
+    // alone cannot protect the read-modify-write of their shared registry.
+    await withTreeWriteLock(dir, async () => {
+      const current = loadWorkspaceRegistry(dir);
+      const updateMapping = (map: Record<string, string>, key: string | undefined, limit: number) => {
+        const entries = Object.entries(map).filter(([id]) => id !== key);
+        if (key) entries.push([key, normWs]);
+        return Object.fromEntries(entries.slice(-limit));
+      };
+      const next: WorkspaceRegistryData = {
+        workspaces: [
+          { workspacePath: normWs, lastSeenAt: new Date().toISOString() },
+          ...current.workspaces.filter(w => !sameWorkspacePath(w.workspacePath, normWs)),
+        ].slice(0, MAX_WORKSPACES),
+        conversationToWorkspace: updateMapping(
+          current.conversationToWorkspace, opts.conversationId?.trim(), MAX_CONVERSATION_MAPPINGS,
+        ),
+        projectToWorkspace: updateMapping(
+          current.projectToWorkspace, opts.projectId?.trim(), MAX_PROJECT_MAPPINGS,
+        ),
+      };
+      await writeFileAtomic(join(dir, REGISTRY_FILENAME), `${JSON.stringify(next, null, 2)}\n`);
+    });
   } catch {
     // non-fatal cache write
   }
@@ -140,86 +123,66 @@ export interface ResolveWorkspaceOptions {
 
 export async function resolveActiveWorkspace(
   opts: ResolveWorkspaceOptions,
-): Promise<{ workspacePath: string | null; knownWorkspaces: string[] }> {
+): Promise<{
+  workspacePath: string | null;
+  knownWorkspaces: string[];
+  binding?: { doc: SessionTreeDocument; node: QuestionNode };
+}> {
   const reg = loadWorkspaceRegistry(opts.pluginDataDir);
-  const candidateList: string[] = [];
-
-  const pushUnique = (raw?: string) => {
-    if (!raw) return;
+  const knownWorkspaces: string[] = [];
+  const add = (raw?: string) => {
+    if (!raw || typeof raw !== 'string') return;
     const norm = normalizeWorkspacePath(raw);
-    if (!norm || !existsSync(norm)) return;
-    if (!candidateList.some((existing) => sameWorkspacePath(existing, norm))) {
-      candidateList.push(norm);
-    }
+    if (!norm) return;
+    const known = knownWorkspaces.find(ws => sameWorkspacePath(ws, norm));
+    if (known) return known;
+    try {
+      if (!statSync(norm, { throwIfNoEntry: false })?.isDirectory()) return;
+    } catch { return; }
+    knownWorkspaces.push(norm);
+    return norm;
   };
 
-  for (const uri of opts.workspaceUris ?? []) {
-    pushUnique(uri);
-  }
-  for (const entry of reg.workspaces) {
-    pushUnique(entry.workspacePath);
-  }
-
-  // 1. Explicit selection from UI workspace picker
-  if (opts.explicitWorkspacePath) {
-    const explicitNorm = normalizeWorkspacePath(opts.explicitWorkspacePath);
-    if (explicitNorm && existsSync(explicitNorm)) {
-      pushUnique(explicitNorm);
-      return { workspacePath: explicitNorm, knownWorkspaces: candidateList };
-    }
-  }
-
-  // 2. Host-reported active workspace URIs from window.sidecar.getWorkspaceUris()
-  if (opts.workspaceUris && opts.workspaceUris.length > 0) {
-    const firstFromHost = normalizeWorkspacePath(opts.workspaceUris[0]!);
-    if (firstFromHost && existsSync(firstFromHost)) {
-      return { workspacePath: firstFromHost, knownWorkspaces: candidateList };
-    }
-  }
-
+  for (const uri of opts.workspaceUris ?? []) add(uri);
+  const host = knownWorkspaces[0];
+  for (const entry of reg.workspaces) add(entry?.workspacePath);
   const convId = opts.conversationId?.trim();
-  // 3. Direct conversationId -> workspacePath mapping from hooks/MCP
-  if (convId && reg.conversationToWorkspace[convId]) {
-    const mapped = normalizeWorkspacePath(reg.conversationToWorkspace[convId]!);
-    if (mapped && existsSync(mapped)) {
-      return { workspacePath: mapped, knownWorkspaces: candidateList };
-    }
-  }
+  const projectId = opts.projectId?.trim();
+  const mapped = convId ? add(reg.conversationToWorkspace[convId]) : undefined;
+  const project = projectId ? add(reg.projectToWorkspace[projectId]) : undefined;
+  const explicit = add(opts.explicitWorkspacePath);
+  if (explicit) return { workspacePath: explicit, knownWorkspaces };
 
-  // 4. Scan known workspaces' tree.json for this conversationId (including deleted bindings)
+  // The host can report scratch even for a bound conversation. Use its cached
+  // path as a lookup hint only, and verify a live Antigravity binding on disk.
   if (convId) {
-    for (const ws of candidateList) {
+    let historyWorkspace: string | undefined;
+    const candidates = mapped ? new Set([mapped, ...knownWorkspaces]) : knownWorkspaces;
+    for (const ws of candidates) {
       try {
-        const store = new SessionTreeStore(ws);
-        if (!store.exists()) continue;
-        const doc = await store.load();
-        if (doc && findNodeBySessionId(doc, convId, true)) {
-          return { workspacePath: ws, knownWorkspaces: candidateList };
+        const doc = await new SessionTreeStore(ws).load();
+        if (!doc) continue;
+        const node = findNodeBySessionId(doc, convId, false, 'antigravity');
+        if (!node) {
+          // Keep the panel in the correct project when viewing history, but
+          // never present a historical binding to hooks as the current chat.
+          const known = findNodeBySessionId(doc, convId, true, 'antigravity');
+          if (known?.sessions.some(s => s.agentType === 'antigravity' && s.sessionId === convId &&
+              s.status === 'historical')) historyWorkspace ??= ws;
+          continue;
         }
+        if (ws !== mapped || !reg.workspaces.some(w => sameWorkspacePath(w.workspacePath, ws))) {
+          await recordWorkspaceContext({ workspacePath: ws, conversationId: convId, pluginDataDir: opts.pluginDataDir });
+        }
+        return { workspacePath: ws, knownWorkspaces, binding: { doc, node } };
       } catch {
         // skip unreadable workspace
       }
     }
+    if (historyWorkspace) return { workspacePath: historyWorkspace, knownWorkspaces };
   }
 
-  // 5. ProjectId -> workspacePath mapping
-  const projId = opts.projectId?.trim();
-  if (projId && reg.projectToWorkspace[projId]) {
-    const mapped = normalizeWorkspacePath(reg.projectToWorkspace[projId]!);
-    if (mapped && existsSync(mapped)) {
-      return { workspacePath: mapped, knownWorkspaces: candidateList };
-    }
-  }
-
-  // 6. Fallback to most recently seen workspace that has a .session-tree/tree.json, or first candidate
-  for (const ws of candidateList) {
-    if (new SessionTreeStore(ws).exists()) {
-      return { workspacePath: ws, knownWorkspaces: candidateList };
-    }
-  }
-
-  return {
-    workspacePath: candidateList[0] ?? null,
-    knownWorkspaces: candidateList,
-  };
+  const workspacePath = host ?? mapped ?? project ??
+    knownWorkspaces.find(ws => new SessionTreeStore(ws).exists()) ?? knownWorkspaces[0] ?? null;
+  return { workspacePath, knownWorkspaces };
 }

@@ -1,0 +1,13 @@
+{
+  "name": "session-tree",
+  "version": "0.2.0",
+  "description": "在 Codex 桌面端和 CLI 里管理问题树，分叉子问题、保存结论并续接讨论。",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "hooks": "./hooks/hooks.json",
+  "interface": {
+    "displayName": "SessionTree",
+    "shortDescription": "管理研究问题、分支对话和结论",
+    "defaultPrompt": ["查看当前项目的 SessionTree 问题树"]
+  }
+}

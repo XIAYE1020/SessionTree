@@ -1,7 +1,8 @@
-import type { AgentType, QuestionNode, SessionBinding } from './schema.js';
+import { currentBinding, type AgentType, type QuestionNode, type SessionBinding } from './schema.js';
 
 export interface AdapterCapabilities {
   canCreateSession: boolean;
+  canForkSession: boolean;
   canAutoPromptNewSession: boolean;
   canUpdateSessionMeta: boolean;
   canDeepLinkInMarkdown: boolean;
@@ -20,6 +21,7 @@ export interface ExternalSessionInfo {
 }
 
 export interface CreateChildSessionRequest {
+  /** A project hint for a fresh conversation. Only forkSession inherits chat history. */
   parentSessionId?: string;
   projectId?: string;
   environmentId?: string;
@@ -28,6 +30,10 @@ export interface CreateChildSessionRequest {
   groupId: string;
   initialPrompt?: string;
   model?: string;
+}
+
+export interface ForkSessionRequest extends CreateChildSessionRequest {
+  parentSessionId: string;
 }
 
 export interface CreateChildSessionResult {
@@ -49,6 +55,7 @@ export interface NavigationGuide {
   openUri?: string;
   markdownLink?: string;
   cliCommand?: string;
+  startPrompt?: string;
   fallbackHint: string;
 }
 
@@ -59,10 +66,22 @@ export interface AgentAdapter {
   getCapabilities(): AdapterCapabilities;
   isAvailable(): Promise<boolean>;
   getSessionInfo(sessionId: string): Promise<ExternalSessionInfo | null>;
+  /** Extract a short discussion summary from this exact binding for a cross-agent handoff. */
+  summarizeSession?(sessionId: string): Promise<string>;
   checkSessionLiveness(sessionId: string): Promise<SessionLiveness>;
   createChildSession(req: CreateChildSessionRequest): Promise<CreateChildSessionResult>;
+  /** Fork the specified parent in place and send only the new question to the child. */
+  forkSession(req: ForkSessionRequest): Promise<CreateChildSessionResult>;
   updateSessionMeta(sessionId: string, patch: SessionMetaPatch): Promise<boolean>;
-  buildNavigationGuide(node: QuestionNode, labelPrefix?: string): NavigationGuide;
+  buildNavigationGuide(node: QuestionNode, labelPrefix?: string, workspacePath?: string): NavigationGuide;
+}
+
+export function sessionOpenUri(agent: AgentType, sessionId: string): string | undefined {
+  if (agent === 'antigravity' && /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(sessionId)) return `conversation://${sessionId}`;
+  if (agent === 'codex' && /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(sessionId)) {
+    return `codex://threads/${sessionId}`;
+  }
+  return undefined;
 }
 
 /**
@@ -75,6 +94,7 @@ export class ManualFallbackAdapter implements AgentAdapter {
   getCapabilities(): AdapterCapabilities {
     return {
       canCreateSession: false,
+      canForkSession: false,
       canAutoPromptNewSession: false,
       canUpdateSessionMeta: false,
       canDeepLinkInMarkdown: false,
@@ -102,13 +122,16 @@ export class ManualFallbackAdapter implements AgentAdapter {
     };
   }
 
+  async forkSession(_req: ForkSessionRequest): Promise<CreateChildSessionResult> {
+    return { created: false, error: '当前 Agent 不支持自动调用原生 Fork。' };
+  }
+
   async updateSessionMeta(_sessionId: string, _patch: SessionMetaPatch): Promise<boolean> {
     return false;
   }
 
   buildNavigationGuide(node: QuestionNode, labelPrefix = '进入对话'): NavigationGuide {
-    const active = node.sessions.filter((s) => (s.status ?? 'active') === 'active');
-    const latest = active[active.length - 1];
+    const latest = currentBinding(node.sessions);
     if (latest?.openUri) {
       return {
         canDirectJump: true,

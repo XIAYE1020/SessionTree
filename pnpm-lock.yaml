@@ -27,6 +27,12 @@ importers:
         specifier: workspace:*
         version: link:../../core
 
+  packages/adapters/codex:
+    dependencies:
+      '@session-tree/core':
+        specifier: workspace:*
+        version: link:../../core
+
   packages/core:
     dependencies:
       zod:
@@ -41,6 +47,9 @@ importers:
       '@session-tree/adapter-antigravity':
         specifier: workspace:*
         version: link:../adapters/antigravity
+      '@session-tree/adapter-codex':
+        specifier: workspace:*
+        version: link:../adapters/codex
       '@session-tree/core':
         specifier: workspace:*
         version: link:../core

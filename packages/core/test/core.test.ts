@@ -69,9 +69,9 @@ describe('@session-tree/core', () => {
     expect(resolveNodeRef(doc, 'Q1.1')?.id).toBe(sub1Res.node.id);
     expect(resolveNodeRef(doc, undefined, 'conv-sub-101')?.id).toBe(sub1Res.node.id);
 
-    // Bootstrap prompt contains breadcrumb & context
+    // Compact handoff contains the question and relevant facts
     const bootPrompt = buildSubquestionBootstrapPrompt(doc, sub1Res.node);
-    expect(bootPrompt).toContain('[1] 主问题：混合稀疏注意力收敛阶 → [1.1] 低秩截断误差时间步累积');
+    expect(bootPrompt).toContain(sub1Res.node.question);
     expect(bootPrompt).toContain('能量耗散不等式');
 
     // Resolve 1.1
@@ -103,7 +103,7 @@ describe('@session-tree/core', () => {
     doc = revised.doc;
     expect(collectUnsyncedChildConclusions(doc, rootRes.node.id)).toHaveLength(1);
 
-    // Branch sibling 1.2 — bootstrap prompt should automatically include 1.1's conclusion!
+    // A new branch does not receive sibling conclusions automatically.
     const sub2Res = branchChildNode(doc, {
       parentId: rootRes.node.id,
       title: '激波附近局部窗口宽度选择',
@@ -113,8 +113,8 @@ describe('@session-tree/core', () => {
     doc = sub2Res.doc;
     expect(sub2Res.node.displayCode).toBe('1.2');
     const boot2 = buildSubquestionBootstrapPrompt(doc, sub2Res.node);
-    expect(boot2).toContain('相关兄弟子问题已有结论');
-    expect(boot2).toContain('O(ε/γ)');
+    expect(boot2).not.toContain('相关兄弟子问题已有结论');
+    expect(boot2).not.toContain('O(ε/γ)');
 
     // Bind continuation session from another agent (e.g. claude-code) and build replay prompt
     const bound2 = bindSessionToNode(doc, {

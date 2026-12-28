@@ -1,7 +1,8 @@
 import { build } from 'esbuild';
-import { cp, mkdir, rm } from 'node:fs/promises';
+import { cp, rm } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { configureCodexMcp } from './codex-mcp-config.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(__dirname, '..');
@@ -13,34 +14,28 @@ const esmBanner =
   "import { createRequire as __stCreateRequire } from 'node:module'; const require = __stCreateRequire(import.meta.url);";
 
 async function main() {
-  await rm(distDir, { recursive: true, force: true });
-  await mkdir(distDir, { recursive: true });
+  const codexDist = resolve(rootDir, 'plugins/codex/dist');
+  for (const [host, mcp, outdir] of [
+    ['antigravity', 'index', distDir],
+    ['codex', 'codex', codexDist],
+  ]) {
+    await rm(outdir, { recursive: true, force: true });
+    await build({
+      entryPoints: {
+        'mcp-server': resolve(rootDir, `packages/mcp-server/src/${mcp}.ts`),
+        'hook-cli': resolve(rootDir, `packages/adapters/${host}/src/hook-cli.ts`),
+      },
+      outdir,
+      outExtension: { '.js': '.mjs' },
+      bundle: true,
+      platform: 'node',
+      target: 'node20',
+      format: 'esm',
+      banner: { js: esmBanner },
+    });
+  }
 
-  // 1. Bundle zero-dependency stdio MCP server
-  await build({
-    entryPoints: [resolve(rootDir, 'packages/mcp-server/src/index.ts')],
-    outfile: resolve(distDir, 'mcp-server.mjs'),
-    bundle: true,
-    platform: 'node',
-    target: 'node20',
-    format: 'esm',
-    sourcemap: false,
-    banner: { js: esmBanner },
-  });
-
-  // 2. Bundle zero-dependency Antigravity hook CLI
-  await build({
-    entryPoints: [resolve(rootDir, 'packages/adapters/antigravity/src/hook-cli.ts')],
-    outfile: resolve(distDir, 'hook-cli.mjs'),
-    bundle: true,
-    platform: 'node',
-    target: 'node20',
-    format: 'esm',
-    sourcemap: false,
-    banner: { js: esmBanner },
-  });
-
-  // 3. Bundle zero-dependency Sidecar UI backend (keeping built-in sidecar_sdk external)
+  // Bundle the Sidecar UI backend (keeping built-in sidecar_sdk external)
   await build({
     entryPoints: [resolve(rootDir, 'packages/ui/src/sidecar-server.ts')],
     outfile: resolve(pluginDir, 'sidecars/tree_panel/main.mjs'),
@@ -53,11 +48,22 @@ async function main() {
     banner: { js: esmBanner },
   });
 
-  // 4. Sync skills into plugins/antigravity/skills/
+  // Codex has its own skills with different commands and navigation.
   await rm(pluginSkillsDir, { recursive: true, force: true });
   await cp(resolve(rootDir, 'skills'), pluginSkillsDir, { recursive: true });
+  configureCodexMcp(dirname(codexDist), dirname(codexDist));
+
+  const web = resolve(rootDir, 'dist/web');
+  await build({
+    entryPoints: [resolve(rootDir, 'packages/mcp-server/src/web/main.ts')],
+    outfile: resolve(web, 'server.mjs'), platform: 'node', format: 'esm',
+    target: 'node20', bundle: true, banner: { js: esmBanner },
+  });
+  await cp(resolve(rootDir, 'packages/ui/web'), web, { recursive: true });
+  console.log('✓ Built SessionTree web at:', web);
 
   console.log('✓ Built Antigravity plugin bundle at:', pluginDir);
+  console.log('✓ Built Codex plugin bundle at:', dirname(codexDist));
 }
 
 main().catch((err) => {

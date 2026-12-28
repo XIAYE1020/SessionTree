@@ -8,6 +8,7 @@ import { SessionTreeService } from './service.js';
 import { createSessionTreeMcpServer } from './server.js';
 
 export * from './service.js';
+export * from './desktop-service.js';
 export * from './server.js';
 
 function parseCliArg(prefix: string): string | undefined {
@@ -34,7 +35,7 @@ export async function startStdioMcpServer(): Promise<void> {
       });
     },
   });
-  const mcpServer = createSessionTreeMcpServer(service);
+  const mcpServer = createSessionTreeMcpServer(service, { pluginDataDir });
 
   const transport = new StdioServerTransport();
   await mcpServer.connect(transport);

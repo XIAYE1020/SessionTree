@@ -3,7 +3,10 @@ import {
   addRootNode,
   bindSessionToNode,
   branchChildNode,
+  buildBoundNodePrompt,
   buildNodeReplayPrompt,
+  buildHandoffSummary,
+  sessionKey,
   buildSubquestionBootstrapPrompt,
   collectUnsyncedChildConclusions,
   computeTreeStats,
@@ -13,19 +16,20 @@ import {
   formatNodeSessionTitle,
   getAncestorChain,
   getLastKnownProjectContext,
-  getLatestSession,
+  getCurrentSession,
   isSessionActive,
-  markChildrenSyncedToParent,
   markSessionsDeleted,
   renderChatTreeSummary,
   renderTreeMarkdown,
   resolveNodeRef,
   resolveOrParkNode,
+  sessionOpenUri,
   statusIcon,
   statusLabel,
   updateNode,
   type AgentAdapter,
   type AgentType,
+  type NavigationGuide,
   type NodeArtifactRef,
   type NodeStatus,
   type QuestionNode,
@@ -44,10 +48,18 @@ export interface CreateRootParams {
   currentSessionId?: string;
 }
 
-export interface BranchSubquestionParams {
+interface ConversationSource {
   workspacePath: string;
-  parentNodeRef?: string;
+  expectedTreeId?: string;
+  expectedSource?: string;
+  callerAgent?: AgentType;
   currentSessionId?: string;
+  contextSummary?: string;
+  nodeOnly?: boolean;
+}
+
+export interface BranchSubquestionParams extends ConversationSource {
+  parentNodeRef?: string;
   /**
    * When set (e.g. when a conversation was already created via Antigravity's native UI Fork button),
    * binds this existing conversation directly to the new child node instead of spawning a new session.
@@ -55,7 +67,8 @@ export interface BranchSubquestionParams {
   existingChildSessionId?: string;
   title: string;
   question: string;
-  contextSummary: string;
+  /** The panel can keep the draft open for retry instead of saving an unbound node. */
+  requireSession?: boolean;
   tags?: string[];
   spawnSession?: boolean;
   autoSendPrompt?: boolean;
@@ -96,6 +109,8 @@ export interface BindSessionParams {
 }
 
 export interface UpdateNodeParams {
+  expectedTreeId?: string;
+  expectedUpdatedAt?: string;
   workspacePath: string;
   nodeRef?: string;
   currentSessionId?: string;
@@ -110,14 +125,16 @@ export interface UpdateNodeParams {
 }
 
 export interface DeleteNodeParams {
+  expectedTreeId?: string;
+  expectedRevision?: number;
   workspacePath: string;
   nodeRef: string;
 }
 
-export interface ResumeNodeSessionParams {
-  workspacePath: string;
+export interface ResumeNodeSessionParams extends ConversationSource {
   nodeRef: string;
   contextSessionId?: string;
+  switchAgent?: boolean;
   autoSendPrompt?: boolean;
   model?: string;
 }
@@ -130,6 +147,7 @@ export interface ReconcileSessionsResult {
 }
 
 export interface SessionTreeServiceOptions {
+  sourceAdapter?: (agent: AgentType, workspace: string) => AgentAdapter | undefined;
   onWorkspaceActivity?: (info: {
     workspacePath: string;
     conversationId?: string;
@@ -148,6 +166,29 @@ function buildNodeTags(treeId: string, displayCode: string, extra: string[] = []
   );
 }
 
+function navigationLines(nav: NavigationGuide): string[] {
+  const lines = [nav.markdownLink ?? nav.fallbackHint];
+  if (nav.startPrompt) lines.push(`打开后发送预填的 \`${nav.startPrompt}\`，即可绑定新对话并载入背景。`);
+  if (nav.cliCommand) lines.push(`也可以在项目目录的终端运行 \`${nav.cliCommand}\`。`);
+  return lines;
+}
+
+function selectedSource(node: QuestionNode, params: ConversationSource) {
+  const source = getCurrentSession(node);
+  if (params.expectedSource !== undefined && params.expectedSource !== (source ? sessionKey(source) : '')) {
+    throw new Error('当前对话已变更，请刷新后确认来源和目标 Agent。');
+  }
+  return source;
+}
+
+function assertSameCurrent(node: QuestionNode | undefined, expected?: SessionBinding, created?: SessionBinding) {
+  const current = node && getCurrentSession(node);
+  if (!node || (current && sessionKey(current)) !== (expected && sessionKey(expected))) {
+    const recovery = created ? ' 已创建的对话 ' + created.sessionId + ' 可手动挂载。' : '';
+    throw new Error('操作期间节点或当前对话已变更，请刷新。' + recovery);
+  }
+}
+
 export class SessionTreeService {
   private readonly adapter: AgentAdapter;
   private readonly opts: SessionTreeServiceOptions;
@@ -155,6 +196,41 @@ export class SessionTreeService {
   constructor(adapter: AgentAdapter, opts: SessionTreeServiceOptions = {}) {
     this.adapter = adapter;
     this.opts = opts;
+  }
+
+  get agentType(): AgentType {
+    return this.adapter.agentType === 'manual' ? 'antigravity' : this.adapter.agentType;
+  }
+
+  private navigation(node: QuestionNode, workspace: string, label?: string): NavigationGuide {
+    const current = getCurrentSession(node);
+    if (!current || current.agentType === this.agentType) {
+      return this.adapter.buildNavigationGuide(node, label, workspace);
+    }
+    const uri = sessionOpenUri(current.agentType, current.sessionId);
+    const host = current.agentType === 'codex' ? 'Codex' : current.agentType === 'antigravity' ? 'Antigravity' : current.agentType;
+    return {
+      canDirectJump: Boolean(uri), openUri: uri,
+      markdownLink: uri && '[' + (label ?? '打开') + ' · ' + host + ' (' + node.displayCode + ')](' + uri + ')',
+      cliCommand: uri && current.agentType === 'codex' ? 'codex resume ' + current.sessionId : undefined,
+      fallbackHint: '请在 ' + host + ' 中打开当前对话。',
+    };
+  }
+
+  private async handoff(node: QuestionNode, params: ConversationSource) {
+    const source = getCurrentSession(node);
+    const fromCurrent = source && params.currentSessionId?.trim() === source.sessionId &&
+      (params.callerAgent ?? this.agentType) === source.agentType;
+    let summary = !params.nodeOnly && (fromCurrent || !source || this.adapter.agentType === 'manual')
+      ? params.contextSummary?.trim() || '' : '';
+    if (source && source.agentType !== this.agentType && !summary && !params.nodeOnly) {
+      const adapter = this.opts.sourceAdapter?.(source.agentType, params.workspacePath);
+      if (adapter?.agentType === source.agentType && adapter.summarizeSession) {
+        summary = await adapter.summarizeSession(source.sessionId).catch(() => '');
+      }
+      if (!summary) throw new Error('无法读取当前对话摘要。请检查来源客户端，或选择“仅用节点资料”后重试。');
+    }
+    return buildHandoffSummary(node, summary);
   }
 
   private async notifyWorkspace(
@@ -179,9 +255,9 @@ export class SessionTreeService {
       renumbered.map(async ({ nodeId }) => {
         const n = doc.nodes[nodeId];
         if (!n) return;
-        const agy = getLatestSession(n, 'antigravity');
-        if (!agy) return;
-        await this.adapter.updateSessionMeta(agy.sessionId, {
+        const session = getCurrentSession(n, this.agentType);
+        if (!session) return;
+        await this.adapter.updateSessionMeta(session.sessionId, {
           title: formatNodeSessionTitle(n),
           tags: buildNodeTags(doc.treeId, n.displayCode, n.tags),
           groupId: doc.treeId,
@@ -205,6 +281,9 @@ export class SessionTreeService {
       return { changed: false, detachedSessionIds: [], affectedNodeIds: [], doc: null };
     }
 
+    if (!this.adapter.getCapabilities().canListSessions) {
+      return { changed: false, detachedSessionIds: [], affectedNodeIds: [], doc };
+    }
     const activeIds = new Set<string>();
     for (const node of Object.values(doc.nodes)) {
       for (const s of node.sessions) {
@@ -234,7 +313,7 @@ export class SessionTreeService {
       if (!latest) {
         throw new Error('Tree disappeared during session reconciliation.');
       }
-      const marked = markSessionsDeleted(latest, deletedIds);
+      const marked = markSessionsDeleted(latest, deletedIds, undefined, this.agentType);
       return {
         doc: marked.doc,
         result: marked,
@@ -266,14 +345,11 @@ export class SessionTreeService {
 
       const initialBinding: SessionBinding | undefined = sessionId
         ? {
-            agentType: this.adapter.agentType === 'manual' ? 'antigravity' : this.adapter.agentType,
+            agentType: this.agentType,
             sessionId,
             projectId,
             environmentId,
-            openUri:
-              this.adapter.agentType === 'antigravity'
-                ? `conversation://${sessionId}`
-                : undefined,
+            openUri: sessionOpenUri(this.agentType, sessionId),
             role: 'primary',
             status: 'active',
             titleSnapshot: `[${base.rootIds.length + 1}] ${params.title.trim()}`,
@@ -351,29 +427,51 @@ export class SessionTreeService {
       existing,
       params.parentNodeRef,
       params.currentSessionId,
+      params.callerAgent ?? this.agentType,
     );
+    if (params.expectedTreeId && existing.treeId !== params.expectedTreeId) {
+      throw new Error('问题树已更换，请刷新并重新选择父节点。');
+    }
     if (!parent) {
       throw new Error(
         `无法定位父问题节点（parentNodeRef=${params.parentNodeRef ?? '未传'}, currentSessionId=${params.currentSessionId ?? '未传'}）。请显式传入 parentNodeRef（例如 "1"）或先调用 st_bind_session 将当前对话绑定到树上某个节点。`,
       );
     }
 
-    const latestParentSession = getLatestSession(parent, 'antigravity') ?? getLatestSession(parent);
-    const parentSessionId = params.currentSessionId?.trim() || latestParentSession?.sessionId;
+    const agent = this.agentType;
+    const source = selectedSource(parent, params);
+    const parentSession = source?.agentType === agent ? source : undefined;
+    const existingChildId = params.existingChildSessionId?.trim();
+    if (existingChildId && params.currentSessionId &&
+        (!parentSession || parentSession.sessionId !== params.currentSessionId.trim())) {
+      throw new Error('原生分支的来源已不是父节点当前对话，未自动登记。请手动挂载。');
+    }
+    const caps = this.adapter.getCapabilities();
+    const shouldSpawn = !existingChildId && params.spawnSession !== false &&
+      (this.adapter.agentType !== 'manual' || params.requireSession === true);
+    const nativeFork = shouldSpawn && parentSession !== undefined;
+    if (nativeFork && !caps.canForkSession) {
+      throw new Error(`${agent} 暂不支持原生 Fork，未创建子问题。请先在客户端分叉，再挂载子对话。`);
+    }
+    if (shouldSpawn && !parentSession && !caps.canCreateSession) {
+      throw new Error(`${agent} 暂不支持自动新建对话，未创建子问题。`);
+    }
+    const shouldAutoPrompt = params.autoSendPrompt !== false;
+    const needsReplay = !nativeFork && !existingChildId;
+    const contextSummary = needsReplay ? await this.handoff(parent, params)
+      : existingChildId ? params.contextSummary ?? '' : '';
 
     // Preview child node on current snapshot so we can generate exact displayCode and bootstrap prompt
     const preview = branchChildNode(existing, {
       parentId: parent.id,
       title: params.title,
       question: params.question,
-      contextSummary: params.contextSummary,
+      contextSummary,
       tags: params.tags,
     });
 
-    const bootstrapPrompt = buildSubquestionBootstrapPrompt(preview.doc, preview.node);
-    const existingChildId = params.existingChildSessionId?.trim();
-    const shouldSpawn = !existingChildId && params.spawnSession !== false;
-    const shouldAutoPrompt = params.autoSendPrompt !== false;
+    const initialMessage = (doc: SessionTreeDocument, node: QuestionNode) =>
+      needsReplay ? buildSubquestionBootstrapPrompt(doc, node) : node.question;
 
     let spawnedSession: SessionBinding | undefined;
     let spawnError: string | undefined;
@@ -381,114 +479,124 @@ export class SessionTreeService {
     if (existingChildId) {
       // Native UI Fork / manually created conversation: bind existing conversation directly!
       const childInfo = await this.adapter.getSessionInfo(existingChildId);
-      const childProjectId = childInfo?.projectId ?? latestParentSession?.projectId;
-      const childEnvId = childInfo?.environmentId ?? latestParentSession?.environmentId;
-      const childTitle = formatNodeSessionTitle(preview.node);
-      const childTags = buildNodeTags(
-        existing.treeId,
-        preview.node.displayCode,
-        preview.node.tags,
-      );
-
       spawnedSession = {
-        agentType: this.adapter.agentType === 'manual' ? 'antigravity' : this.adapter.agentType,
+        agentType: agent,
         sessionId: existingChildId,
-        projectId: childProjectId,
-        environmentId: childEnvId,
-        openUri:
-          this.adapter.agentType === 'antigravity' || this.adapter.agentType === 'manual'
-            ? `conversation://${existingChildId}`
-            : undefined,
+        projectId: childInfo?.projectId ?? parentSession?.projectId,
+        environmentId: childInfo?.environmentId ?? parentSession?.environmentId,
+        openUri: sessionOpenUri(agent, existingChildId),
         role: 'primary',
         status: 'active',
-        titleSnapshot: childTitle,
+        titleSnapshot: formatNodeSessionTitle(preview.node),
         boundAt: new Date().toISOString(),
       };
-
-      await this.adapter.updateSessionMeta(existingChildId, {
-        title: childTitle,
-        tags: childTags,
-        groupId: existing.treeId,
-      });
-      if (parentSessionId) {
-        await this.adapter.updateSessionMeta(parentSessionId, {
-          groupId: existing.treeId,
-        });
-      }
     } else if (shouldSpawn) {
-      const childSessionTitle = formatNodeSessionTitle(preview.node);
-      const childTags = buildNodeTags(
-        existing.treeId,
-        preview.node.displayCode,
-        preview.node.tags,
-      );
-
-      const createRes = await this.adapter.createChildSession({
-        parentSessionId,
-        projectId: latestParentSession?.projectId,
-        environmentId: latestParentSession?.environmentId,
-        title: childSessionTitle,
-        tags: childTags,
+      // Project hints never select a fork source or supply discussion text.
+      const origin = parentSession ?? getLastKnownProjectContext(existing, parent, agent);
+      const request = {
+        projectId: origin?.projectId,
+        environmentId: origin?.environmentId,
+        title: formatNodeSessionTitle(preview.node),
+        tags: buildNodeTags(existing.treeId, preview.node.displayCode, preview.node.tags),
         groupId: existing.treeId,
-        initialPrompt: shouldAutoPrompt ? bootstrapPrompt : undefined,
+        initialPrompt: shouldAutoPrompt ? initialMessage(preview.doc, preview.node) : undefined,
         model: params.model,
-      });
+      };
+      const createRes = parentSession
+        ? await this.adapter.forkSession({ ...request, parentSessionId: parentSession.sessionId })
+        : await this.adapter.createChildSession(request);
 
-      if (createRes.created && createRes.session) {
+      if (createRes.created && createRes.session?.sessionId && createRes.session.agentType === agent &&
+          createRes.session.sessionId !== parentSession?.sessionId) {
         spawnedSession = createRes.session;
-        // Ensure parent session also shares the same conversationGroupId
-        if (parentSessionId) {
-          await this.adapter.updateSessionMeta(parentSessionId, {
-            groupId: existing.treeId,
-          });
-        }
+      } else if (nativeFork) {
+        throw new Error(`原生 Fork 失败：${createRes.error || '未返回独立的子对话 ID。'}`);
       } else {
         spawnError = createRes.error;
       }
     }
 
-    // Commit atomically against latest disk state
+    if ((shouldSpawn || params.requireSession) && !spawnedSession?.sessionId) {
+      throw new Error(spawnError || '未能创建独立对话，请检查所选客户端连接后重试。');
+    }
+
+    // Do not restore an old snapshot if the tree disappeared while waiting for the host.
     const committed = await store.transact((latest) => {
-      const base = latest ?? existing;
-      const branched = branchChildNode(base, {
+      if (!latest || latest.treeId !== existing.treeId) {
+        throw new Error('分叉期间问题树已被删除或替换，请刷新后重试。');
+      }
+      // A native fork notice may race this request. Deduplicate under the tree
+      // lock, before any attachment can rename an already-bound conversation.
+      if (spawnedSession) {
+        const bound = findNodeBySessionId(latest, spawnedSession.sessionId, true, agent);
+        if (bound) {
+          const latestParent = latest.nodes[parent.id];
+          if (!latestParent || bound.parentId !== parent.id || getCurrentSession(bound, agent)?.sessionId !== spawnedSession.sessionId) {
+            throw new Error('该对话已绑定其他节点，请选择独立的子对话。');
+          }
+          return { doc: null, result: {
+            doc: latest, node: bound, parent: latestParent, renumberedNodes: [], reused: true,
+          } };
+        }
+      }
+      assertSameCurrent(latest.nodes[parent.id], source, spawnedSession);
+      const branched = branchChildNode(latest, {
         parentId: parent.id,
         title: params.title,
         question: params.question,
-        contextSummary: params.contextSummary,
+        contextSummary,
         tags: params.tags,
         session: spawnedSession,
       });
       return {
         doc: branched.doc,
-        result: branched,
+        result: { ...branched, reused: false },
       };
     });
 
     await this.syncRenumberedSessionTitles(committed.doc, committed.renumberedNodes);
+    if (spawnedSession && !committed.reused) {
+      if (existingChildId || preview.node.displayCode !== committed.node.displayCode) {
+        await this.adapter.updateSessionMeta(spawnedSession.sessionId, {
+          title: formatNodeSessionTitle(committed.node),
+          tags: buildNodeTags(existing.treeId, committed.node.displayCode, committed.node.tags),
+          groupId: existing.treeId,
+        });
+      }
+      if (parentSession) {
+        await this.adapter.updateSessionMeta(parentSession.sessionId, { groupId: existing.treeId });
+      }
+    }
 
     await this.notifyWorkspace(
       params.workspacePath,
-      spawnedSession?.sessionId ?? params.currentSessionId,
-      spawnedSession?.projectId ?? latestParentSession?.projectId,
+      spawnedSession?.sessionId ?? parentSession?.sessionId,
+      spawnedSession?.projectId ?? parentSession?.projectId,
     );
 
-    const nav = this.adapter.buildNavigationGuide(committed.node, '👉 点击进入子问题对话');
+    const bootstrapPrompt = initialMessage(committed.doc, committed.node);
+    const nav = this.adapter.buildNavigationGuide(committed.node, '进入子问题对话', store.workspacePath);
     const lines: string[] = [
       `🌿 **已从 \`[${committed.parent.displayCode}] ${committed.parent.title}\` 分叉出子问题 \`[${committed.node.displayCode}] ${committed.node.title}\`**`,
       '',
     ];
 
-    if (existingChildId && spawnedSession) {
+    if (agent === 'codex') {
+      lines.push(...navigationLines(nav));
+      if (spawnedSession) {
+        lines.push(`已绑定 Codex 对话 \`${spawnedSession.sessionId}\`。讨论完成后用 \`$session-tree:back\` 写回结论。`);
+      }
+    } else if (existingChildId && spawnedSession) {
       lines.push(
         `- 已将当前分叉对话 \`${existingChildId}\` 直接挂载为子节点 \`[${committed.node.displayCode}]\`（无需另开新窗口），可在右侧 **SessionTree** 面板实时查看或随时使用 \`/back\` 返回父对话。`,
       );
     } else if (spawnedSession && nav.markdownLink) {
       lines.push(`### ${nav.markdownLink}`);
-      lines.push(
-        shouldAutoPrompt
-          ? `- 已自动继承工程归属并向新对话投递结构化背景开场，点击上方链接即可直接展开讨论。`
-          : `- 已创建独立空白子对话，点击上方链接即可进入讨论。`,
-      );
+      if (nativeFork) {
+        lines.push(`- 已通过原生 Fork 继承父对话历史${shouldAutoPrompt ? '，并发送子问题' : ''}。`);
+      } else {
+        lines.push(shouldAutoPrompt ? '- 已向新对话发送背景摘要和子问题。' : '- 已创建独立空白子对话。');
+      }
     } else {
       lines.push(
         `> ⚠️ 未能自动创建独立会话${spawnError ? `（原因：${spawnError}）` : ''}，子问题节点已安全写入 \`.session-tree/tree.json\`。`,
@@ -504,7 +612,7 @@ export class SessionTreeService {
 
     lines.push('');
     lines.push(`- **问题**：${committed.node.question}`);
-    lines.push(`- **传入背景摘要**：${committed.node.contextSummary}`);
+    if (committed.node.contextSummary) lines.push(`- **节点背景摘要**：${committed.node.contextSummary}`);
 
     return {
       markdown: lines.join('\n'),
@@ -528,7 +636,7 @@ export class SessionTreeService {
       if (!existing) {
         throw new Error('当前工作区尚未初始化问题树（未找到 .session-tree/tree.json）。');
       }
-      const target = resolveNodeRef(existing, params.nodeRef, params.currentSessionId);
+      const target = resolveNodeRef(existing, params.nodeRef, params.currentSessionId, this.agentType);
       if (!target) {
         throw new Error(
           `无法定位要沉淀结论的节点（nodeRef=${params.nodeRef ?? '未传'}, currentSessionId=${params.currentSessionId ?? '未传'}）。请传入 nodeRef（如 "1.1"）。`,
@@ -550,8 +658,7 @@ export class SessionTreeService {
     });
 
     // Update current session title to reflect ✅ or ⏸️ status
-    const targetSessionId =
-      params.currentSessionId?.trim() || getLatestSession(node, 'antigravity')?.sessionId;
+    const targetSessionId = getCurrentSession(node, this.agentType)?.sessionId;
     if (targetSessionId) {
       await this.adapter.updateSessionMeta(targetSessionId, {
         title: formatNodeSessionTitle(node),
@@ -578,8 +685,12 @@ export class SessionTreeService {
 
     lines.push('');
     if (parent) {
-      parentNavigation = this.adapter.buildNavigationGuide(parent, '↩️ 点击回到父问题继续主线');
-      if (parentNavigation.canDirectJump && parentNavigation.markdownLink) {
+      parentNavigation = this.navigation(parent, store.workspacePath, '↩️ 点击回到父问题继续主线');
+      if ((getCurrentSession(parent)?.agentType ?? this.agentType) === 'codex') {
+        if (!parentNavigation.canDirectJump) parentReplayPrompt = buildNodeReplayPrompt(doc, parent);
+        lines.push(...navigationLines(parentNavigation));
+        lines.push('启用 Hook 后，回到父对话发言时会自动同步结论。也可以发送 `$session-tree:tree` 查看进展。');
+      } else if (parentNavigation.canDirectJump && parentNavigation.markdownLink) {
         lines.push(`### ${parentNavigation.markdownLink}`);
         lines.push(
           `- 切回父问题对话后直接发言即可，SessionTree 会自动把本次 \`[${node.displayCode}]\` 的结论同步给父对话。`,
@@ -611,14 +722,14 @@ export class SessionTreeService {
   }
 
   async getTree(params: GetTreeParams): Promise<ServiceResult> {
-    await this.notifyWorkspace(params.workspacePath, params.currentSessionId);
     const store = new SessionTreeStore(params.workspacePath);
     const reconciled = await this.reconcileSessions(params.workspacePath);
     let doc = reconciled.doc ?? (await store.load());
     if (!doc) {
+      await this.notifyWorkspace(params.workspacePath);
       return {
         markdown:
-          '当前工作区尚未创建科研问题树（未找到 `.session-tree/tree.json`）。可使用 `/tree init <核心科研问题>`（调用 `st_create_root`）创建根节点 `[1]`。',
+          `当前工作区尚未创建科研问题树。可使用 \`${this.agentType === 'codex' ? '$session-tree:tree' : '/tree'} init <核心科研问题>\` 创建根节点 \`[1]\`。`,
         data: {
           exists: false,
           tree: null,
@@ -627,22 +738,14 @@ export class SessionTreeService {
     }
 
     const sessionId = params.currentSessionId?.trim();
-    const activeNode = sessionId ? findNodeBySessionId(doc, sessionId) : null;
+    const activeNode = sessionId ? findNodeBySessionId(doc, sessionId, false, this.agentType) : null;
+    await this.notifyWorkspace(params.workspacePath, activeNode ? sessionId : undefined);
     let newlySyncedChildren: QuestionNode[] = [];
 
     if (activeNode) {
-      const unsynced = collectUnsyncedChildConclusions(doc, activeNode.id);
-      if (unsynced.length > 0) {
-        newlySyncedChildren = unsynced;
-        doc = await store.transact((latest) => {
-          const base = latest ?? doc!;
-          const updated = markChildrenSyncedToParent(
-            base,
-            unsynced.map((c) => c.id),
-          );
-          return { doc: updated, result: updated };
-        });
-      }
+      const synced = await store.consumeChildConclusions(doc, activeNode.id, sessionId, this.agentType);
+      doc = synced.doc;
+      newlySyncedChildren = synced.children;
     }
 
     let rootNodeId: string | undefined;
@@ -654,18 +757,13 @@ export class SessionTreeService {
       rootNodeId = subRoot.id;
     }
 
-    const treeMd = params.detailed
-      ? renderTreeMarkdown(doc, {
-          highlightSessionId: sessionId,
-          highlightNodeId: activeNode?.id,
-          rootNodeId,
-          includeDetailedArchive: true,
-        })
-      : renderChatTreeSummary(doc, {
-          highlightSessionId: sessionId,
-          highlightNodeId: activeNode?.id,
-          rootNodeId,
-        });
+    const render = params.detailed ? renderTreeMarkdown : renderChatTreeSummary;
+    const treeMd = render(doc, {
+      agentType: this.agentType,
+      highlightNodeId: activeNode?.id,
+      rootNodeId,
+      navigationFor: (node) => this.navigation(node, store.workspacePath),
+    });
 
     const headerNotice: string[] = [];
     if (reconciled.changed) {
@@ -690,6 +788,8 @@ export class SessionTreeService {
         exists: true,
         tree: doc,
         activeNodeId: activeNode?.id ?? null,
+        historicalNodeId: !activeNode && sessionId
+          ? findNodeBySessionId(doc, sessionId, true, this.agentType)?.id ?? null : null,
         newlySyncedChildren,
         jsonPath: store.jsonPath,
         markdownPath: store.markdownPath,
@@ -699,29 +799,28 @@ export class SessionTreeService {
 
   async getNodeContext(params: GetNodeContextParams): Promise<ServiceResult> {
     const store = new SessionTreeStore(params.workspacePath);
-    let doc = await store.load();
-    if (!doc) {
+    const snapshot = await store.load();
+    if (!snapshot) {
       throw new Error('当前工作区尚未创建科研问题树（未找到 .session-tree/tree.json）。');
     }
 
-    const target = resolveNodeRef(doc, params.nodeRef, params.currentSessionId);
+    const target = resolveNodeRef(snapshot, params.nodeRef, params.currentSessionId, this.agentType);
     if (!target) {
       throw new Error(
         `未找到目标节点（nodeRef=${params.nodeRef ?? '未传'}, currentSessionId=${params.currentSessionId ?? '未传'}）。`,
       );
     }
 
-    const unsynced = collectUnsyncedChildConclusions(doc, target.id);
-    if (params.markChildrenSynced !== false && unsynced.length > 0) {
-      doc = await store.transact((latest) => {
-        const base = latest ?? doc!;
-        const updated = markChildrenSyncedToParent(
-          base,
-          unsynced.map((c) => c.id),
-        );
-        return { doc: updated, result: updated };
-      });
-    }
+    const { doc, children: unsynced } =
+      params.markChildrenSynced === false || !params.currentSessionId ||
+      getCurrentSession(target, this.agentType)?.sessionId !== params.currentSessionId.trim()
+        ? { doc: snapshot, children: collectUnsyncedChildConclusions(snapshot, target.id) }
+        : await store.consumeChildConclusions(
+            snapshot,
+            target.id,
+            params.currentSessionId.trim(),
+            this.agentType,
+          );
 
     const freshNode = doc.nodes[target.id]!;
     const ancestors = getAncestorChain(doc, freshNode.id);
@@ -729,7 +828,7 @@ export class SessionTreeService {
       .map((id) => doc!.nodes[id])
       .filter((n): n is QuestionNode => Boolean(n));
     const replayPrompt = buildNodeReplayPrompt(doc, freshNode);
-    const navigation = this.adapter.buildNavigationGuide(freshNode);
+    const navigation = this.navigation(freshNode, store.workspacePath);
 
     return {
       markdown: replayPrompt,
@@ -748,13 +847,11 @@ export class SessionTreeService {
 
   async bindSession(params: BindSessionParams): Promise<ServiceResult> {
     const store = new SessionTreeStore(params.workspacePath);
-    const agentType: AgentType =
-      params.agentType ??
-      (this.adapter.agentType === 'manual' ? 'antigravity' : this.adapter.agentType);
+    const agentType = params.agentType ?? this.agentType;
 
     let projectId: string | undefined;
     let environmentId: string | undefined;
-    if (agentType === 'antigravity') {
+    if (agentType === this.agentType && agentType === 'antigravity') {
       const info = await this.adapter.getSessionInfo(params.sessionId);
       projectId = info?.projectId;
       environmentId = info?.environmentId;
@@ -769,6 +866,13 @@ export class SessionTreeService {
         throw new Error(`未找到编号或 ID 为 "${params.nodeRef}" 的节点。`);
       }
 
+      // An approved hook may have just attached this thread before the skill ran.
+      if (!params.role &&
+          findNodeBySessionId(existing, params.sessionId, false, agentType)?.id === target.id) {
+        return { doc: null, result: { doc: existing, node: target } };
+      }
+      if (target.sessions.some(s => s.agentType === agentType && s.sessionId === params.sessionId.trim() &&
+          s.status === 'historical')) throw new Error('该对话属于历史记录，请明确选择“恢复为当前”。');
       const bound = bindSessionToNode(existing, {
         nodeId: target.id,
         binding: {
@@ -776,10 +880,7 @@ export class SessionTreeService {
           sessionId: params.sessionId.trim(),
           projectId,
           environmentId,
-          openUri:
-            agentType === 'antigravity'
-              ? `conversation://${params.sessionId.trim()}`
-              : undefined,
+          openUri: sessionOpenUri(agentType, params.sessionId.trim()),
           role: params.role,
           titleSnapshot: formatNodeSessionTitle(target),
         },
@@ -788,7 +889,8 @@ export class SessionTreeService {
     });
 
     let metaSynced = false;
-    if (agentType === 'antigravity') {
+    if (agentType === this.agentType && agentType === 'antigravity') {
+      await this.notifyWorkspace(params.workspacePath, params.sessionId.trim(), projectId);
       metaSynced = await this.adapter.updateSessionMeta(params.sessionId.trim(), {
         title: formatNodeSessionTitle(node),
         tags: buildNodeTags(doc.treeId, node.displayCode, node.tags),
@@ -796,7 +898,9 @@ export class SessionTreeService {
       });
     }
 
-    const replayPrompt = buildNodeReplayPrompt(doc, node);
+    const replayPrompt = agentType === 'codex'
+      ? buildBoundNodePrompt(doc, node)
+      : buildNodeReplayPrompt(doc, node);
     return {
       markdown: [
         `🔗 **已将当前会话 \`${params.sessionId}\` 绑定至节点 \`[${node.displayCode}] ${node.title}\`**${metaSynced ? '（已同步对话标题与分组）' : ''}`,
@@ -820,13 +924,17 @@ export class SessionTreeService {
       if (!existing) {
         throw new Error('当前工作区尚未初始化问题树（未找到 .session-tree/tree.json）。');
       }
-      const target = resolveNodeRef(existing, params.nodeRef, params.currentSessionId);
+      const target = resolveNodeRef(existing, params.nodeRef, params.currentSessionId, this.agentType);
       if (!target) {
         throw new Error(
           `无法定位要更新的节点（nodeRef=${params.nodeRef ?? '未传'}, currentSessionId=${params.currentSessionId ?? '未传'}）。`,
         );
       }
 
+      if ((params.expectedTreeId && params.expectedTreeId !== existing.treeId) ||
+        (params.expectedUpdatedAt !== undefined && params.expectedUpdatedAt !== target.updatedAt)) {
+        throw new Error('其他客户端刚更新了此节点，请复制草稿并重新打开编辑器。');
+      }
       const updated = updateNode(existing, {
         nodeId: target.id,
         title: params.title,
@@ -841,11 +949,11 @@ export class SessionTreeService {
       return { doc: updated.doc, result: updated };
     });
 
-    // If title or status changed, keep bound Antigravity session title in sync
+    // Update only a session belonging to this host.
     if (params.title !== undefined || params.status !== undefined) {
-      const latestAgy = getLatestSession(node, 'antigravity');
-      if (latestAgy) {
-        await this.adapter.updateSessionMeta(latestAgy.sessionId, {
+      const session = getCurrentSession(node, this.agentType);
+      if (session) {
+        await this.adapter.updateSessionMeta(session.sessionId, {
           title: formatNodeSessionTitle(node),
         });
       }
@@ -861,10 +969,30 @@ export class SessionTreeService {
     };
   }
 
-  /**
-   * Creates a brand-new continuation conversation for an existing node (e.g., whose original
-   * conversation was deleted by the user), seeding it with the full Context Replay prompt.
-   */
+  /** Explicit promotion leaves the session's original metadata and binding time intact. */
+  async restoreSession(params: {
+    workspacePath: string; nodeRef: string; sessionId: string; expectedTreeId?: string;
+  }): Promise<ServiceResult> {
+    const store = new SessionTreeStore(params.workspacePath);
+    const { doc, node, session } = await store.transact((existing) => {
+      if (!existing || (params.expectedTreeId && params.expectedTreeId !== existing.treeId)) {
+        throw new Error('问题树已更换，请刷新。');
+      }
+      const target = resolveNodeRef(existing, params.nodeRef);
+      const history = target?.sessions.find(s => s.agentType === this.agentType &&
+        s.sessionId === params.sessionId && s.status === 'historical');
+      if (!target || !history) throw new Error('未找到可恢复的历史对话。');
+      const bound = bindSessionToNode(existing, { nodeId: target.id, binding: { ...history, status: 'active' } });
+      return { doc: bound.doc, result: { ...bound, session: getCurrentSession(bound.node)! } };
+    });
+    await this.notifyWorkspace(params.workspacePath, session.sessionId, session.projectId);
+    const navigation = this.navigation(node, store.workspacePath);
+    return {
+      markdown: ['已恢复当前对话，节点与历史记录已保留。', ...navigationLines(navigation)].join('\n'),
+      data: { treeId: doc.treeId, revision: doc.revision, node, session, navigation },
+    };
+  }
+
   async resumeNodeInNewSession(params: ResumeNodeSessionParams): Promise<ServiceResult> {
     const store = new SessionTreeStore(params.workspacePath);
     const existing = await store.load();
@@ -877,13 +1005,17 @@ export class SessionTreeService {
       throw new Error(`未找到编号或 ID 为 "${params.nodeRef}" 的节点。`);
     }
 
-    const replayPrompt = buildNodeReplayPrompt(existing, target);
-    const knownProj = getLastKnownProjectContext(existing, target);
+    if (params.expectedTreeId && params.expectedTreeId !== existing.treeId) throw new Error('问题树已更换，请刷新。');
+    const source = selectedSource(target, params);
+    if (params.switchAgent && source?.agentType === this.agentType) throw new Error('该节点已经在使用所选 Agent。');
+    const replayPrompt = params.switchAgent || (source && source.agentType !== this.agentType)
+      ? (await this.handoff(target, params)).replace(/^父问题：/, '当前问题：') + '\n\n请接着当前进展继续讨论这个问题。'
+      : buildNodeReplayPrompt(existing, target);
+    const knownProj = getLastKnownProjectContext(existing, target, this.agentType);
     const sessionTitle = formatNodeSessionTitle(target);
     const tags = buildNodeTags(existing.treeId, target.displayCode, target.tags);
 
     const createRes = await this.adapter.createChildSession({
-      parentSessionId: params.contextSessionId,
       projectId: knownProj.projectId,
       environmentId: knownProj.environmentId,
       title: sessionTitle,
@@ -893,7 +1025,7 @@ export class SessionTreeService {
       model: params.model,
     });
 
-    if (!createRes.created || !createRes.session) {
+    if (!createRes.created || !createRes.session?.sessionId || createRes.session.agentType !== this.agentType) {
       throw new Error(
         createRes.error || '无法自动创建续接对话，请检查本地 ConversationService 连接状态。',
       );
@@ -901,8 +1033,14 @@ export class SessionTreeService {
 
     const newSession = createRes.session;
     const { doc, node } = await store.transact((latest) => {
-      const base = latest ?? existing;
-      const bound = bindSessionToNode(base, {
+      if (!latest || latest.treeId !== existing.treeId) {
+        throw new Error('续接期间问题树已被删除或替换，请刷新后重试。');
+      }
+      assertSameCurrent(latest.nodes[target.id], source, newSession);
+      if (findNodeBySessionId(latest, newSession.sessionId, true, this.agentType)) {
+        throw new Error('客户端未返回独立的新对话，原对话保持不变。');
+      }
+      const bound = bindSessionToNode(latest, {
         nodeId: target.id,
         binding: {
           agentType: newSession.agentType,
@@ -923,11 +1061,11 @@ export class SessionTreeService {
       newSession.projectId,
     );
 
-    const nav = this.adapter.buildNavigationGuide(node, '👉 点击进入新创建的续接对话');
+    const nav = this.navigation(node, store.workspacePath, '打开当前对话');
     return {
       markdown: [
-        `🔄 **已为节点 \`[${node.displayCode}] ${node.title}\` 创建续接对话并载入完整上下文**`,
-        nav.markdownLink ? `\n### ${nav.markdownLink}` : '',
+        `🔄 **已为节点 \`[${node.displayCode}] ${node.title}\` 创建续接对话**`,
+        ...navigationLines(nav),
       ].join('\n'),
       data: {
         treeId: doc.treeId,
@@ -955,6 +1093,10 @@ export class SessionTreeService {
           throw new Error(`未找到编号或 ID 为 "${params.nodeRef}" 的节点。`);
         }
 
+        if ((params.expectedTreeId && params.expectedTreeId !== existing.treeId) ||
+          (params.expectedRevision !== undefined && params.expectedRevision !== existing.revision)) {
+          throw new Error('问题树已有更新，请核对要删除的节点和子问题后再试。');
+        }
         const del = deleteNode(existing, { nodeId: target.id });
         return {
           doc: del.doc,

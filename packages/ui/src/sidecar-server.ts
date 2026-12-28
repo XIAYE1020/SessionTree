@@ -9,18 +9,20 @@ import {
   buildNodeReplayPrompt,
   computeTreeStats,
   findNodeBySessionId,
-  getLatestSession,
+  getCurrentSession,
   hasDeletedSessionOnly,
   resolveNodeRef,
-  type NodeStatus,
+  type NodeStatus, type SessionBinding,
 } from '@session-tree/core';
 import {
   AntigravityAdapter,
+  acknowledgePanelSwitch,
+  takePanelSwitch,
   persistRuntimeEndpointFromEnv,
   recordWorkspaceContext,
   resolveActiveWorkspace,
 } from '@session-tree/adapter-antigravity';
-import { SessionTreeService } from '@session-tree/mcp-server';
+import { desktopService, SessionTreeService } from '@session-tree/mcp-server';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -78,6 +80,15 @@ function resolveSidecarPluginDataDir(): string {
 const pluginDataDir = resolveSidecarPluginDataDir();
 void persistRuntimeEndpointFromEnv(pluginDataDir);
 
+function panelService(workspace: string, agent: unknown) {
+  if (agent && agent !== 'antigravity' && agent !== 'codex') throw new Error('未知 Agent。');
+  return desktopService(agent === 'codex' ? 'codex' : 'antigravity', workspace, {
+    pluginDataDir,
+    // The panel performs its own Antigravity switch via the SDK.
+    navigate: agent === 'codex' ? undefined : async () => ({ status: 'accepted', message: '' }),
+  });
+}
+
 function createService(): { adapter: AntigravityAdapter; service: SessionTreeService } {
   const adapter = new AntigravityAdapter({ pluginDataDir });
   const service = new SessionTreeService(adapter, {
@@ -101,21 +112,17 @@ async function reconcileIfDue(
   service: SessionTreeService,
   workspacePath: string,
   force = false,
-): Promise<{ detachedCount: number; affectedNodeIds: string[] }> {
+) {
   const now = Date.now();
   const prev = lastReconcileAt.get(workspacePath) ?? 0;
   if (!force && now - prev < RECONCILE_INTERVAL_MS) {
-    return { detachedCount: 0, affectedNodeIds: [] };
+    return;
   }
   lastReconcileAt.set(workspacePath, now);
   try {
-    const res = await service.reconcileSessions(workspacePath);
-    return {
-      detachedCount: res.detachedSessionIds.length,
-      affectedNodeIds: res.affectedNodeIds,
-    };
+    return await service.reconcileSessions(workspacePath);
   } catch {
-    return { detachedCount: 0, affectedNodeIds: [] };
+    return;
   }
 }
 
@@ -141,6 +148,12 @@ function computeUiBuildHash(): string {
 }
 
 const app = new SidecarApp();
+
+app.api('/api/web-switch', async () => ({ request: await takePanelSwitch(pluginDataDir) }), 'GET');
+app.api('/api/web-switch-result', async (data) => {
+  await acknowledgePanelSwitch(asString(data.key), data.accepted === true, pluginDataDir);
+  return { ok: true };
+});
 
 app.page('/', () => readFileSync(join(__dirname, 'index.html'), 'utf8'));
 
@@ -184,22 +197,13 @@ app.api(
       projectId = convInfo?.projectId;
     }
 
-    const { workspacePath, knownWorkspaces } = await resolveActiveWorkspace({
+    const { workspacePath, knownWorkspaces, binding } = await resolveActiveWorkspace({
       explicitWorkspacePath: explicitWorkspace || undefined,
       workspaceUris,
       conversationId: conversationId || undefined,
       projectId,
       pluginDataDir,
     });
-
-    if (workspacePath && workspaceUris.length > 0) {
-      await recordWorkspaceContext({
-        workspacePath,
-        conversationId: conversationId || undefined,
-        projectId,
-        pluginDataDir,
-      });
-    }
 
     const workspaceItems = knownWorkspaces.map((ws) => ({
       path: ws,
@@ -230,15 +234,13 @@ app.api(
     }
 
     const store = new SessionTreeStore(workspacePath);
-    let recentDetachedCount = 0;
-    if (store.exists()) {
-      const rec = await reconcileIfDue(service, workspacePath, forceReconcile);
-      recentDetachedCount = rec.detachedCount;
-    }
+    const rec = store.exists() ? await reconcileIfDue(service, workspacePath, forceReconcile) : undefined;
+    const recentDetachedCount = rec?.detachedSessionIds.length ?? 0;
+    const doc = rec ? rec.doc : binding?.doc ?? await store.load();
+    const activeNode = doc && conversationId ? findNodeBySessionId(doc, conversationId, false, 'antigravity') : null;
 
-    const doc = store.exists() ? await store.load() : null;
-    const activeNode = doc && conversationId ? findNodeBySessionId(doc, conversationId) : null;
-
+    const historicalNodeId = doc && conversationId && !activeNode
+      ? findNodeBySessionId(doc, conversationId, true, 'antigravity')?.id : undefined;
     // Enrich nodes with derived UI fields (activeSessionId, sessionDeleted)
     const derivedKeyParts: string[] = [];
     let deletedSessionsNodeCount = 0;
@@ -249,7 +251,7 @@ app.api(
 
     if (doc) {
       for (const node of Object.values(doc.nodes)) {
-        const latest = getLatestSession(node, 'antigravity') ?? getLatestSession(node);
+        const latest = getCurrentSession(node, 'antigravity');
         const sessionDeleted = hasDeletedSessionOnly(node);
         if (sessionDeleted) deletedSessionsNodeCount += 1;
         nodeUiMeta[node.id] = {
@@ -287,7 +289,7 @@ app.api(
         uiBuildHash,
         conversationId,
         workspacePath,
-        activeNodeId: activeNode?.id ?? null,
+        activeNodeId: activeNode?.id ?? null, historicalNodeId,
       };
     }
 
@@ -306,7 +308,7 @@ app.api(
       endpointAvailable: adapter.getEndpointDiagnostic().available,
       tree: doc,
       nodeUiMeta,
-      activeNodeId: activeNode?.id ?? null,
+      activeNodeId: activeNode?.id ?? null, historicalNodeId,
       recentDetachedCount,
       stats: {
         ...baseStats,
@@ -441,6 +443,63 @@ app.api('/api/bind-session', async (data) => {
       sessionId: conversationId,
     });
     return { ok: true, data: res.data };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+});
+
+app.api('/api/branch-subquestion', async (data) => {
+  const workspacePath = asString(data.workspacePath);
+  const parentNodeRef = asString(data.parentNodeRef);
+  const question = asString(data.question);
+  if (!workspacePath || !parentNodeRef || !question) {
+    return { ok: false, error: '请选择父节点并输入子问题。' };
+  }
+
+  try {
+    const runtime = panelService(workspacePath, data.agent);
+    const chars = Array.from(question.replace(/\s+/g, ' '));
+    const title = chars.length > 36 ? chars.slice(0, 35).join('') + '…' : chars.join('');
+    // The selected parent can belong to a different conversation than the host's active one.
+    const result = await runtime.service.branchSubquestion({
+      workspacePath, nodeOnly: data.nodeOnly === true,
+      expectedSource: typeof data.expectedSource === 'string' ? data.expectedSource : undefined,
+      expectedTreeId: asString(data.treeId),
+      parentNodeRef,
+      title,
+      question,
+      spawnSession: true,
+      autoSendPrompt: true,
+      requireSession: true,
+    });
+    const { node, spawnedSession } = result.data as {
+      node: { id: string; displayCode: string };
+      spawnedSession: { sessionId: string };
+    };
+    const navigation = await runtime.open(spawnedSession.sessionId);
+    return { ok: true, agent: runtime.service.agentType, navigation,
+      newSessionId: spawnedSession.sessionId, nodeId: node.id, displayCode: node.displayCode };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+});
+
+app.api('/api/session', async (data) => {
+  try {
+    const workspace = asString(data.workspacePath);
+    const nodeRef = asString(data.nodeRef);
+    const action = asString(data.action);
+    const expectedTreeId = asString(data.treeId);
+    if (!workspace || !nodeRef || !expectedTreeId ||
+        (action !== 'open' && action !== 'restore' && action !== 'switch')) throw new Error('请选择有效节点和操作。');
+    const runtime = panelService(workspace, data.agent);
+    const result = await runtime.manage({
+      action, nodeRef, expectedTreeId, sessionId: asString(data.sessionId), nodeOnly: data.nodeOnly === true,
+      expectedSource: typeof data.expectedSource === 'string' ? data.expectedSource : undefined,
+    });
+    const session = result.data.session as SessionBinding;
+    return { ok: true, agent: session.agentType, newSessionId: session.sessionId,
+      navigation: await runtime.open(session.sessionId) };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }

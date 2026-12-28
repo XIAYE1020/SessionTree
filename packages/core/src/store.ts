@@ -1,15 +1,26 @@
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import {
   SESSION_TREE_DIR,
   SessionTreeDocumentSchema,
   TREE_JSON_FILENAME,
   TREE_MD_FILENAME,
+  type AgentType,
+  type QuestionNode,
   type SessionTreeDocument,
 } from './schema.js';
 import { renderTreeMarkdown } from './markdown.js';
+import {
+  collectUnsyncedChildConclusions,
+  findNodeBySessionId,
+  markChildrenSyncedToParent,
+} from './tree-engine.js';
+import { withTreeWriteLock } from './tree-lock.js';
+
+type Transaction<T> = { doc: SessionTreeDocument | null; result: T };
 
 async function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
@@ -75,9 +86,26 @@ export class SessionTreeStore {
     return SessionTreeDocumentSchema.parse(parsedJson);
   }
 
-  async save(doc: SessionTreeDocument): Promise<{ jsonPath: string; markdownPath: string }> {
+  /** Create a tree or re-render it unchanged. To replace it, pass the original
+   * snapshot as expected, or use transact() to edit the latest version. */
+  async save(doc: SessionTreeDocument, expected?: SessionTreeDocument) {
+    return withTreeWriteLock(this.dirPath, async () => {
+      const current = await this.load();
+      // Sync markers can change without advancing revision. Compare the full snapshot.
+      if (current || expected) {
+        // Match disk semantics for optional undefined fields. Legacy migration
+        // can insert a sync field in a different order without changing its value.
+        const base = SessionTreeDocumentSchema.parse(JSON.parse(JSON.stringify(expected ?? doc)));
+        if (!isDeepStrictEqual(current, base)) {
+          throw new Error('SessionTree write conflict: reload the tree and retry with transact().');
+        }
+      }
+      return this.persist(doc);
+    });
+  }
+
+  private async persist(doc: SessionTreeDocument) {
     const validated = SessionTreeDocumentSchema.parse(doc);
-    await mkdir(this.dirPath, { recursive: true });
 
     const jsonText = `${JSON.stringify(validated, null, 2)}\n`;
     const mdText = renderTreeMarkdown(validated, { includeDetailedArchive: true });
@@ -92,16 +120,43 @@ export class SessionTreeStore {
   }
 
   /**
-   * Reads latest tree from disk, runs synchronous/async mutator, and saves atomically.
+   * Serialize the entire read-modify-write across MCP, Sidecar and hook processes.
+   * Keep host RPCs outside the callback. Return doc: null to skip an unnecessary write.
    */
   async transact<T>(
-    mutator: (
-      current: SessionTreeDocument | null,
-    ) => Promise<{ doc: SessionTreeDocument; result: T }> | { doc: SessionTreeDocument; result: T },
+    mutator: (current: SessionTreeDocument | null) => Promise<Transaction<T>> | Transaction<T>,
   ): Promise<T> {
-    const current = await this.load();
-    const { doc, result } = await mutator(current);
-    await this.save(doc);
-    return result;
+    return withTreeWriteLock(this.dirPath, async () => {
+      const { doc, result } = await mutator(await this.load());
+      if (doc) await this.persist(doc);
+      return result;
+    });
+  }
+
+  /** Read and acknowledge exactly the child revisions returned to this caller. */
+  async consumeChildConclusions(
+    snapshot: SessionTreeDocument,
+    parentId: string,
+    sessionId?: string,
+    agent: AgentType = 'antigravity',
+  ): Promise<{ doc: SessionTreeDocument; children: QuestionNode[] }> {
+    // Most turns have nothing to inject. Avoid locking or rewriting the tree in that case.
+    if (!collectUnsyncedChildConclusions(snapshot, parentId, agent).length) {
+      return { doc: snapshot, children: [] };
+    }
+    return this.transact((latest) => {
+      if (
+        !latest ||
+        latest.treeId !== snapshot.treeId ||
+        !latest.nodes[parentId] ||
+        (sessionId && findNodeBySessionId(latest, sessionId, false, agent)?.id !== parentId)
+      ) {
+        throw new Error('SessionTree parent changed during sync. Reload the tree and retry.');
+      }
+      // Another consumer may have won the race, or a newer conclusion may have arrived.
+      const children = collectUnsyncedChildConclusions(latest, parentId, agent);
+      const doc = markChildrenSyncedToParent(latest, children.map((child) => child.id), undefined, agent);
+      return { doc: doc === latest ? null : doc, result: { doc, children } };
+    });
   }
 }

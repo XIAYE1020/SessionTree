@@ -12,7 +12,9 @@
     "typecheck": "pnpm -r exec tsc --noEmit",
     "test": "vitest run",
     "build": "node scripts/build-plugin.mjs",
-    "install:agy": "node scripts/install-antigravity-plugin.mjs"
+    "web": "node dist/web/server.mjs",
+    "install:agy": "node scripts/install-antigravity-plugin.mjs",
+    "install:codex": "node scripts/install-codex-plugin.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.13.0",

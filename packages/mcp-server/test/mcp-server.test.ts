@@ -2,11 +2,63 @@ import { describe, expect, it } from 'vitest';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ManualFallbackAdapter } from '@session-tree/core';
-import { AntigravityAdapter } from '@session-tree/adapter-antigravity';
+import { ManualFallbackAdapter, SessionTreeStore, renderTreeMarkdown } from '@session-tree/core';
+import { AntigravityAdapter, processAntigravityHook } from '@session-tree/adapter-antigravity';
 import { SessionTreeService } from '../src/index.js';
 
 describe('@session-tree/mcp-server SessionTreeService', () => {
+  it('keeps simultaneous panel and MCP edits and delivers a conclusion once across consumers', async () => {
+    const workspacePath = await mkdtemp(join(tmpdir(), 'st-shared-'));
+    try {
+      const mcp = new SessionTreeService(new ManualFallbackAdapter());
+      const panel = new SessionTreeService(new ManualFallbackAdapter());
+      const parent = { workspacePath, currentSessionId: 'parent' };
+      await mcp.createRoot({ ...parent, title: 'Root', question: 'Main question' });
+      await mcp.branchSubquestion({
+        ...parent,
+        title: 'Child',
+        question: 'Side question',
+        contextSummary: 'Context',
+        existingChildSessionId: 'child',
+        spawnSession: false,
+      });
+      await Promise.all([
+        panel.updateNodeDetails({ workspacePath, nodeRef: '1.1', appendNotes: ['A note'] }),
+        mcp.resolveNode({
+          workspacePath,
+          currentSessionId: 'child',
+          status: 'resolved',
+          conclusionSummary: 'An answer',
+        }),
+      ]);
+
+      const [tree, context, hook] = await Promise.all([
+        mcp.getTree(parent),
+        mcp.getNodeContext(parent),
+        processAntigravityHook(
+          { hookEventName: 'PreInvocation', conversationId: 'parent', workspacePaths: [workspacePath] },
+          { pluginDataDir: join(workspacePath, 'cache'), env: {} },
+        ),
+      ]);
+      const deliveries = [
+        tree.data.newlySyncedChildren,
+        context.data.unsyncedChildrenJustSynced,
+        'injectSteps' in hook ? hook.injectSteps : [],
+      ].flat();
+      expect(deliveries).toHaveLength(1);
+      expect(JSON.stringify(deliveries)).toContain('An answer');
+
+      const store = new SessionTreeStore(workspacePath);
+      const saved = (await store.load())!;
+      const child = Object.values(saved.nodes).find((node) => node.displayCode === '1.1')!;
+      expect(child).toMatchObject({ notes: ['A note'], conclusionSummary: 'An answer' });
+      expect(child.lastSyncedToParentRevision).toBe(child.lastChangedRevision);
+      expect(await readFile(store.markdownPath, 'utf8')).toBe(renderTreeMarkdown(saved));
+    } finally {
+      await rm(workspacePath, { recursive: true, force: true });
+    }
+  });
+
   it('completes full root -> branch subq -> resolve -> return to parent lifecycle with AntigravityAdapter', async () => {
     const tmpWorkspace = await mkdtemp(join(tmpdir(), 'st-service-test-'));
     try {
@@ -25,18 +77,8 @@ describe('@session-tree/mcp-server SessionTreeService', () => {
             { status: 200 },
           );
         }
-        if (url.endsWith('/CreateConversation')) {
-          seq += 1;
-          return new Response(
-            JSON.stringify({
-              conversation: {
-                id: `spawned-conv-${seq}`,
-                metadata: { projectId: body.projectId, tags: body.tags },
-                annotations: { title: body.title },
-              },
-            }),
-            { status: 200 },
-          );
+        if (url.endsWith('/ForkConversation')) {
+          return Response.json({ newCascadeId: `spawned-conv-${++seq}` });
         }
         if (url.endsWith('/UpdateConversation')) {
           return new Response(
@@ -74,6 +116,16 @@ describe('@session-tree/mcp-server SessionTreeService', () => {
       });
       expect(branchOut.markdown).toContain('conversation://spawned-conv-101');
       expect(branchOut.markdown).toContain('[1.1]');
+      expect(branchOut.markdown).toContain('原生 Fork');
+      expect(branchOut.data.bootstrapPrompt).toBe('当 L2 得分估计误差为 δ 时，高阶 Runge-Kutta 离散化是否仍能提升阶数？');
+
+      const notice = await service.branchSubquestion({
+        workspacePath: tmpWorkspace, currentSessionId: 'conv-main',
+        existingChildSessionId: 'spawned-conv-101', spawnSession: false,
+        title: 'Fork notice', question: 'Already registered',
+      });
+      expect(notice.data.revision).toBe(branchOut.data.revision);
+      expect(notice.data.node).toEqual(branchOut.data.node);
 
       // 3. In child conversation spawned-conv-101, run /back (resolveNode)
       const resolveOut = await service.resolveNode({
@@ -101,6 +153,54 @@ describe('@session-tree/mcp-server SessionTreeService', () => {
       expect(mdDisk).toContain('../proofs/score_coupling.md');
     } finally {
       await rm(tmpWorkspace, { recursive: true, force: true });
+    }
+  });
+
+  it('reuses a fork notice committed while the selected parent is still forking', async () => {
+    const workspacePath = await mkdtemp(join(tmpdir(), 'st-fork-notice-'));
+    try {
+      const store = new SessionTreeStore(workspacePath);
+      const question = { workspacePath, title: 'Branch', question: 'One question' };
+      const requests: Array<{ method: string; body: unknown }> = [];
+      let registered: unknown;
+      const adapter = new AntigravityAdapter({
+        lsAddress: 'localhost:12345', csrfToken: 'test',
+        fetchImpl: async (url, init): Promise<Response> => {
+          const method = String(url).split('/').pop()!;
+          const body = JSON.parse(String(init?.body));
+          requests.push({ method, body });
+          if (method === 'ForkConversation') {
+            const notice = await service.branchSubquestion({
+              ...question, currentSessionId: 'selected', existingChildSessionId: 'forked', spawnSession: false,
+            });
+            registered = notice.data.node;
+            return Response.json({ newCascadeId: 'forked' });
+          }
+          return Response.json({ id: body.conversationId });
+        },
+      });
+      const service = new SessionTreeService(adapter);
+      await service.createRoot({ ...question, currentSessionId: 'selected' });
+      await service.createRoot({ ...question, currentSessionId: 'unrelated' });
+      requests.length = 0;
+      const result = await service.branchSubquestion({
+        ...question, parentNodeRef: '1', currentSessionId: 'unrelated', requireSession: true,
+      });
+      expect(requests[0]).toMatchObject({ method: 'ForkConversation', body: { sourceCascadeId: 'selected' } });
+      expect(JSON.stringify(requests)).not.toContain('unrelated');
+      expect(result.data.node).toEqual(registered);
+      const doc = (await store.load())!;
+      expect(doc.revision).toBe(3);
+      expect(doc.nodes[doc.rootIds[0]!]!.childIds).toHaveLength(1);
+      expect(doc.nodes[doc.rootIds[1]!]!.childIds).toEqual([]);
+      requests.length = 0;
+      await expect(service.branchSubquestion({
+        ...question, parentNodeRef: '2', existingChildSessionId: 'forked',
+      })).rejects.toThrow(/已绑定/);
+      expect(requests.map(r => r.method)).toEqual(['GetConversation']);
+      expect(await store.load()).toEqual(doc);
+    } finally {
+      await rm(workspacePath, { recursive: true, force: true });
     }
   });
 
@@ -156,6 +256,9 @@ describe('@session-tree/mcp-server SessionTreeService', () => {
             }),
             { status: 200 },
           );
+        }
+        if (url.endsWith('/ForkConversation')) {
+          return Response.json({ newCascadeId: `conv-${++seq}` });
         }
         if (url.endsWith('/CreateConversation')) {
           seq += 1;

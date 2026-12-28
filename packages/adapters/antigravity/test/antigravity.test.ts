@@ -15,6 +15,54 @@ import {
 } from '../src/index.js';
 
 describe('@session-tree/adapter-antigravity', () => {
+  it('forks through LanguageServerService, preserving the new environment even if annotation fails', async () => {
+    const calls: Array<{ url: string; token: string | null; body: unknown }> = [];
+    const adapter = new AntigravityAdapter({
+      lsAddress: 'localhost:12345', csrfToken: 'test-token',
+      fetchImpl: async (url, init) => {
+        const token = new Headers(init?.headers).get('x-codeium-csrf-token');
+        calls.push({ url: String(url), token, body: JSON.parse(String(init?.body)) });
+        if (String(url).endsWith('/ForkConversation')) {
+          return Response.json({ newCascadeId: 'child', newProjectId: 'proj', newEnvironmentId: 'fork-env' });
+        }
+        return new Response('Unavailable', { status: 503 });
+      },
+    });
+    const result = await adapter.forkSession({
+      parentSessionId: 'parent', title: 'Child', tags: ['session-tree'], groupId: 'tree',
+      environmentId: 'original-env',
+    });
+    expect(result.session).toMatchObject({
+      sessionId: 'child', projectId: 'proj', environmentId: 'fork-env', openUri: 'conversation://child',
+    });
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toEqual({
+      url: 'http://localhost:12345/exa.language_server_pb.LanguageServerService/ForkConversation',
+      token: 'test-token',
+      body: { sourceCascadeId: 'parent', forkAtStepIndex: -1, targetForkWorkspace: 'FORK_TARGET_CURRENT_WORKSPACE' },
+    });
+    expect(calls[1]).toMatchObject({
+      url: 'http://localhost:12345/product.v1.ConversationService/UpdateConversation',
+      body: { conversationId: 'child', annotations: { title: 'Child', tags: ['session-tree'], conversationGroupId: 'tree' } },
+    });
+  });
+
+  it.each(['parent', '', undefined])('rejects an invalid fork ID (%s) without renaming the parent', async newCascadeId => {
+    const calls: string[] = [];
+    const adapter = new AntigravityAdapter({
+      lsAddress: 'localhost:12345', csrfToken: 'test-token',
+      fetchImpl: async url => {
+        calls.push(String(url));
+        return Response.json({ newCascadeId });
+      },
+    });
+    const result = await adapter.forkSession({
+      parentSessionId: 'parent', title: 'Child', tags: [], groupId: 'tree', initialPrompt: 'Question',
+    });
+    expect(result).toMatchObject({ created: false, error: expect.stringContaining('Fork') });
+    expect(calls).toHaveLength(1);
+  });
+
   it('inherits parent projectId when creating child conversation and assigns groupId', async () => {
     const calls: Array<{ url: string; body: unknown }> = [];
 
@@ -181,35 +229,23 @@ describe('@session-tree/adapter-antigravity', () => {
         return { doc: res.doc, result: res.node };
       });
 
-      // 3. Parent conversation receives PreInvocation (invocationNum = 1 -> ignored mid-turn)
-      const midTurn = await processAntigravityHook({
-        hookEventName: 'PreInvocation',
-        invocationNum: 1,
-        conversationId: 'conv-parent',
-        workspacePaths: [tmpWorkspace],
-      });
-      expect(midTurn).toEqual({});
+      const parentTurn = (invocationNum: number) => processAntigravityHook(
+        {
+          hookEventName: 'PreInvocation',
+          invocationNum,
+          conversationId: 'conv-parent',
+          workspacePaths: [tmpWorkspace],
+        },
+        { pluginDataDir: tmpPluginData, env: {} },
+      );
+      expect(await parentTurn(1)).toEqual({}); // No injection mid-turn.
 
-      // 4. Parent conversation receives PreInvocation at turn start (invocationNum = 0) -> injects conclusion!
-      const firstParentTurn = await processAntigravityHook({
-        hookEventName: 'PreInvocation',
-        invocationNum: 0,
-        conversationId: 'conv-parent',
-        workspacePaths: [tmpWorkspace],
-      });
-      expect('injectSteps' in firstParentTurn).toBe(true);
-      if ('injectSteps' in firstParentTurn) {
-        expect(firstParentTurn.injectSteps[0]?.systemMessage.systemMessage).toContain('O(N^{-s})');
-      }
-
-      // 5. Next parent turn -> already synced, returns empty {}!
-      const secondParentTurn = await processAntigravityHook({
-        hookEventName: 'PreInvocation',
-        invocationNum: 0,
-        conversationId: 'conv-parent',
-        workspacePaths: [tmpWorkspace],
-      });
-      expect(secondParentTurn).toEqual({});
+      // Two simultaneous turn starts must consume this conclusion only once.
+      const results = await Promise.all([parentTurn(0), parentTurn(0)]);
+      const injections = results.flatMap((out) => 'injectSteps' in out ? out.injectSteps : []);
+      expect(injections).toHaveLength(1);
+      expect(injections[0]?.systemMessage.systemMessage).toContain('O(N^{-s})');
+      expect(await parentTurn(0)).toEqual({});
     } finally {
       await rm(tmpWorkspace, { recursive: true, force: true });
       await rm(tmpPluginData, { recursive: true, force: true });

@@ -10,12 +10,13 @@ When working in a workspace that uses SessionTree (`.session-tree/tree.json` exi
    - When a conversation turn includes a system `<fork_notice>` (`This conversation was branched from a previous conversation (ID: <parentConvId>)`) and `.session-tree/tree.json` exists in the active workspace:
      - Check if the current `Conversation ID` (`<childConvId>`) is already in the tree via `st_get_tree`.
      - If `<childConvId>` is **not** yet bound in the tree:
-       - If `<parentConvId>` is bound to a node (or if the tree has a single unbound root `[1]`, bind `<parentConvId>` to `[1]` via `st_bind_session` first), automatically register this forked conversation as a child subquestion node by calling `st_branch_subquestion` with:
+       - Only register when the exact parent ID is the node's current Antigravity binding. Skip historical, deleted or unknown parent conversations. Never infer a binding from an unbound root. If the child is already linked in history, leave it there.
+       - Call `st_branch_subquestion` once with these arguments.
          - `workspacePath`: active workspace path
          - `currentSessionId`: `<parentConvId>`
          - `existingChildSessionId`: `<childConvId>`
          - `spawnSession`: `false`
-         - `title`, `question`, `contextSummary`: concisely distilled from the user's new question in this forked branch.
+         - `title`, `question`: concisely distilled from the user's new question in this forked branch.
        - Briefly note in one line (e.g. `🌿 已自动将本次 Fork 对话同步至问题树节点 [1.x]`) before answering the user's question.
 
 3. **Gentle subquestion branching suggestion**:

@@ -1,13 +1,10 @@
 import {
   SessionTreeStore,
-  collectUnsyncedChildConclusions,
-  findNodeBySessionId,
   getAncestorChain,
-  markChildrenSyncedToParent,
   statusLabel,
 } from '@session-tree/core';
 import { persistRuntimeEndpointFromEnv } from './runtime-endpoint.js';
-import { recordWorkspaceContext } from './workspace-registry.js';
+import { recordWorkspaceContext, resolveActiveWorkspace } from './workspace-registry.js';
 
 export interface AntigravityHookInput {
   conversationId?: string;
@@ -47,31 +44,27 @@ export async function processAntigravityHook(
   // Opportunistically refresh cached LS endpoint credentials if present in hook env
   await persistRuntimeEndpointFromEnv(opts.pluginDataDir, opts.env);
 
-  const workspacePath = input.workspacePaths?.[0]?.trim() || input.cwd?.trim();
   const conversationId = input.conversationId?.trim();
-  if (!workspacePath || !conversationId) {
+  if (!conversationId || (input.hookEventName === 'PreInvocation' && (input.invocationNum ?? 0) !== 0)) {
     return {};
   }
 
-  // Record conversation -> workspace mapping immediately so the Sidecar panel
-  // always knows which workspace is active even before a tree is created.
-  await recordWorkspaceContext({
-    workspacePath,
-    conversationId,
-    pluginDataDir: opts.pluginDataDir,
+  const workspaceUris = (input.workspacePaths ?? []).filter(path => path.trim());
+  if (input.cwd?.trim()) workspaceUris.push(input.cwd.trim());
+  const { workspacePath, binding } = await resolveActiveWorkspace({
+    workspaceUris, conversationId, pluginDataDir: opts.pluginDataDir,
   });
-
-  const store = new SessionTreeStore(workspacePath);
-  if (!store.exists()) {
+  if (!binding || !workspacePath) {
+    // A fresh conversation can start in scratch before the web server commits
+    // the binding. Discover the folder without overriding the real conversation.
+    if (workspaceUris[0]) {
+      await recordWorkspaceContext({ workspacePath: workspaceUris[0], pluginDataDir: opts.pluginDataDir });
+    }
     return {};
   }
+  const { doc, node } = binding;
 
   if (input.hookEventName === 'SessionStart') {
-    const doc = await store.load();
-    if (!doc) return {};
-    const node = findNodeBySessionId(doc, conversationId);
-    if (!node) return {};
-
     const ancestors = getAncestorChain(doc, node.id);
     const breadcrumb = [...ancestors, node]
       .map((n) => `[${n.displayCode}] ${n.title}`)
@@ -103,36 +96,16 @@ export async function processAntigravityHook(
   }
 
   if (input.hookEventName === 'PreInvocation') {
-    // Only check once at the beginning of a user turn (invocationNum === 0)
-    if ((input.invocationNum ?? 0) !== 0) {
-      return {};
-    }
-
-    const doc = await store.load();
-    if (!doc) return {};
-    const node = findNodeBySessionId(doc, conversationId);
-    if (!node) return {};
-
-    const unsynced = collectUnsyncedChildConclusions(doc, node.id);
-    if (unsynced.length === 0) {
-      return {};
-    }
-
-    // Mark synced immediately so we inject each child conclusion update only once
-    await store.transact((latest) => {
-      if (!latest) throw new Error('Tree disappeared during hook sync');
-      const nextDoc = markChildrenSyncedToParent(
-        latest,
-        unsynced.map((c) => c.id),
-      );
-      return { doc: nextDoc, result: true };
-    });
+    const store = new SessionTreeStore(workspacePath);
+    const synced = await store.consumeChildConclusions(doc, node.id, conversationId);
+    if (!synced.children.length) return {};
+    const parent = synced.doc.nodes[node.id]!;
 
     const lines: string[] = [
-      `[SessionTree 子问题最新进展自动同步 — 当前父节点 [${node.displayCode}] ${node.title}]`,
+      `[SessionTree 子问题最新进展自动同步 — 当前父节点 [${parent.displayCode}] ${parent.title}]`,
       `以下下属子问题在独立对话中已沉淀新结论，请直接结合这些结论继续主线讨论：`,
     ];
-    for (const child of unsynced) {
+    for (const child of synced.children) {
       const refSuffix =
         child.references.length > 0
           ? `（关联产物: ${child.references.map((r) => r.path).join(', ')}）`

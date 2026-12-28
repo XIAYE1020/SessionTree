@@ -1,7 +1,8 @@
-import type { NodeStatus, QuestionNode, SessionTreeDocument } from './schema.js';
+import type { AgentType, NodeStatus, QuestionNode, SessionTreeDocument } from './schema.js';
+import { sessionOpenUri, type NavigationGuide } from './adapter.js';
 import {
   computeTreeStats,
-  getLatestSession,
+  getCurrentSession,
   hasDeletedSessionOnly,
   isSessionActive,
 } from './tree-engine.js';
@@ -31,6 +32,8 @@ export function statusLabel(status: NodeStatus): string {
 }
 
 export interface RenderTreeOptions {
+  agentType?: AgentType;
+  navigationFor?: (node: QuestionNode) => NavigationGuide;
   highlightNodeId?: string;
   highlightSessionId?: string;
   includeDetailedArchive?: boolean;
@@ -44,22 +47,29 @@ function isHighlighted(
   if (opts.highlightNodeId && node.id === opts.highlightNodeId) return true;
   if (opts.highlightSessionId) {
     return node.sessions.some(
-      (s) => isSessionActive(s) && s.sessionId === opts.highlightSessionId,
+      (s) => isSessionActive(s) && s.sessionId === opts.highlightSessionId &&
+        (!opts.agentType || s.agentType === opts.agentType),
     );
   }
   return false;
 }
 
-function formatSessionLink(node: QuestionNode, text = '进入对话'): string {
-  const latest = getLatestSession(node);
+function formatSessionLink(node: QuestionNode, text: string, opts: RenderTreeOptions): string {
+  if (opts.navigationFor) {
+    const nav = opts.navigationFor(node);
+    return [hasDeletedSessionOnly(node) && '原对话已删除', nav.markdownLink ?? nav.fallbackHint, nav.cliCommand && `\`${nav.cliCommand}\``]
+      .filter(Boolean).join(' · ');
+  }
+  const latest = getCurrentSession(node);
   if (!latest) {
     if (hasDeletedSessionOnly(node)) {
       return `*(⚠️ 原对话已删除 — 可在侧边栏新建续接对话或运行 \`/tree resume ${node.displayCode}\`)*`;
     }
-    return '*(未绑定会话)*';
+    return '*(暂无当前对话)*';
   }
-  if (latest.openUri) {
-    return `[${text}](${latest.openUri})`;
+  const uri = sessionOpenUri(latest.agentType, latest.sessionId) ?? latest.openUri;
+  if (uri) {
+    return `[${text}](${uri})`;
   }
   return `\`${latest.agentType}:${latest.sessionId.slice(0, 8)}\``;
 }
@@ -103,7 +113,7 @@ export function renderTreeMarkdown(
     const indent = '  '.repeat(depth);
     const icon = statusIcon(node.status);
     const hereBadge = isHighlighted(node, opts) ? ' 👈 **当前会话**' : '';
-    const link = formatSessionLink(node, '进入对话');
+    const link = formatSessionLink(node, '进入对话', opts);
 
     lines.push(`${indent}- ${icon} **[${node.displayCode}] ${node.title}**${hereBadge} — ${link}`);
 
@@ -119,7 +129,7 @@ export function renderTreeMarkdown(
   }
 
   if (roots.length === 0) {
-    lines.push('*(当前问题树为空，请使用 `/tree init <核心科研问题>` 创建根问题)*');
+    lines.push(`*(当前问题树为空，请使用 \`${opts.agentType === 'codex' ? '$session-tree:tree' : '/tree'} init <核心科研问题>\` 创建根问题)*`);
   } else {
     for (const root of roots) {
       renderSubtree(root, 0);
@@ -138,10 +148,16 @@ export function renderTreeMarkdown(
       const parent = node.parentId ? doc.nodes[node.parentId] : null;
       const parentText = parent ? `\`[${parent.displayCode}]\` ${parent.title}` : '*(根节点)*';
       lines.push(
-        `- **状态**：${statusLabel(node.status)} (\`${node.status}\`) | **父节点**：${parentText} | **关联会话**：${formatSessionLink(node, '点击跳转')}`,
+        `- **状态**：${statusLabel(node.status)} (\`${node.status}\`) | **父节点**：${parentText} | **关联会话**：${formatSessionLink(node, '点击跳转', opts)}`,
       );
       lines.push(`- **完整问题**：${node.question}`);
 
+      for (const s of node.sessions) {
+        if (s.status !== 'historical') continue;
+        const uri = sessionOpenUri(s.agentType, s.sessionId);
+        const label = s.agentType + ' · ' + s.boundAt;
+        lines.push('- 历史对话 · ' + (uri ? '[' + label + '](' + uri + ')' : label));
+      }
       if (node.contextSummary.trim()) {
         lines.push(`- **背景与约束**：${node.contextSummary}`);
       }

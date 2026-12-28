@@ -448,6 +448,74 @@ html, body {
   font-weight: 600;
   font-size: 13px;
   line-height: 1.35;
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.insp-head .branch-btn {
+  flex-shrink: 0;
+  padding: 3px 7px;
+  background: var(--st-selected);
+  border-color: color-mix(in srgb, var(--st-primary) 35%, transparent);
+}
+
+.branch-dialog {
+  width: min(360px, calc(100% - 24px));
+  max-width: none;
+  max-height: calc(100% - 24px);
+  padding: 14px;
+  border: 1px solid var(--st-border);
+  border-radius: 12px;
+  background: var(--st-card);
+  color: var(--st-fg);
+  box-shadow: 0 8px 30px rgb(0 0 0 / 16%);
+}
+
+.branch-dialog::backdrop {
+  background: rgb(0 0 0 / 30%);
+}
+
+#branch-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 9px;
+}
+
+#branch-label {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.branch-parent {
+  color: var(--st-fg-2);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+#branch-question {
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+#branch-hint {
+  color: var(--st-fg-muted);
+  font-size: 11.5px;
+}
+
+#branch-error {
+  color: var(--st-danger);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.branch-dialog .form-actions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
 }
 
 .close-btn {
@@ -608,3 +676,7 @@ html, body {
   max-width: 90%;
   text-align: center;
 }
+.history-row { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:8px 0; font-size:12px }
+.history-row span { margin-right:auto }
+#branch-agent { margin:6px 0; width:100% }
+#branch-node-only-option[hidden] { display:none }

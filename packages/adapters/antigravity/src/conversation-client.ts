@@ -38,6 +38,12 @@ export interface CreateConversationRpcRequest {
   prompt?: Array<{ text: string }>;
 }
 
+interface ForkConversationResponse {
+  newCascadeId: string;
+  newProjectId?: string;
+  newEnvironmentId?: string;
+}
+
 export interface UpdateConversationRpcRequest {
   conversationId: string;
   annotations: AntigravityConversationAnnotations;
@@ -68,8 +74,8 @@ export class ConversationServiceError extends Error {
   readonly status: number;
   readonly connectCode?: string;
 
-  constructor(method: string, status: number, rawBody: string, connectCode?: string) {
-    super(`ConversationService.${method} failed (${status}): ${rawBody}`);
+  constructor(method: string, status: number, rawBody: string, connectCode?: string, service = 'ConversationService') {
+    super(`${service}.${method} failed (${status}): ${rawBody}`);
     this.name = 'ConversationServiceError';
     this.status = status;
     this.connectCode = connectCode;
@@ -108,13 +114,15 @@ export class AntigravityConversationClient {
   }
 
   private async call<TRes>(method: string, body: unknown): Promise<TRes> {
-    const url = `http://${this.lsAddress}/product.v1.ConversationService/${method}`;
+    const languageServer = method === 'ForkConversation' || method === 'GetCascadeTrajectory';
+    const service = languageServer ? 'exa.language_server_pb.LanguageServerService' : 'product.v1.ConversationService';
+    const url = `http://${this.lsAddress}/${service}/${method}`;
     const res = await this.fetchImpl(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'Connect-Protocol-Version': '1',
-        'x-antigravity-csrf-token': this.csrfToken,
+        [languageServer ? 'x-codeium-csrf-token' : 'x-antigravity-csrf-token']: this.csrfToken,
       },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(this.timeoutMs),
@@ -131,7 +139,7 @@ export class AntigravityConversationClient {
       } catch {
         // ignore non-json error body
       }
-      throw new ConversationServiceError(method, res.status, text, connectCode);
+      throw new ConversationServiceError(method, res.status, text, connectCode, service);
     }
     return (text ? JSON.parse(text) : {}) as TRes;
   }
@@ -144,6 +152,39 @@ export class AntigravityConversationClient {
   async createConversation(req: CreateConversationRpcRequest): Promise<AntigravityConversation> {
     const raw = await this.call<unknown>('CreateConversation', req);
     return unwrapConversation(raw);
+  }
+
+  async getDiscussion(cascadeId: string) {
+    type Step = {
+      userInput?: { userResponse?: string; items?: {text?: string}[] };
+      plannerResponse?: { response?: string; modifiedResponse?: string };
+    };
+    const { trajectory } = await this.call<{ trajectory?: { steps?: Step[] } }>(
+      'GetCascadeTrajectory', { cascadeId },
+    );
+    const messages: { user?: string; answer?: string }[] = [];
+    for (const step of trajectory?.steps ?? []) {
+      if (step.userInput) {
+        messages.push({ user: step.userInput.userResponse || step.userInput.items?.map(i => i.text).join(' ') });
+      } else if (step.plannerResponse) {
+        messages.push({ answer: step.plannerResponse.modifiedResponse || step.plannerResponse.response });
+      }
+    }
+    return messages;
+  }
+
+  async forkConversation(sourceCascadeId: string, question?: string): Promise<ForkConversationResponse> {
+    // Match the conversation menu's "Fork in Current Folder" at the latest step.
+    const fork = await this.call<ForkConversationResponse>('ForkConversation', {
+      sourceCascadeId,
+      forkAtStepIndex: -1,
+      targetForkWorkspace: 'FORK_TARGET_CURRENT_WORKSPACE',
+      ...(question ? { items: [{ text: question }] } : {}),
+    });
+    if (typeof fork.newCascadeId !== 'string' || !fork.newCascadeId.trim() || fork.newCascadeId === sourceCascadeId) {
+      throw new Error('Antigravity 原生 Fork 未返回独立的子对话 ID。');
+    }
+    return fork;
   }
 
   async updateConversation(req: UpdateConversationRpcRequest): Promise<AntigravityConversation> {

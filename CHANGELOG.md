@@ -2,6 +2,22 @@
 
 All notable changes to **SessionTree** will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- A local web app at `pnpm run web` with project selection, tree and map views, search, per-node drafts, and editing. Select a parent and send a question to Codex or Antigravity. The app saves the conversation binding before requesting a desktop switch, so retrying a jump does not duplicate the conversation.
+- Support for Codex desktop and CLI via `pnpm run install:codex`. The local plugin includes three skills, nine MCP tools, desktop links, CLI commands, and optional context and conclusion hooks.
+- Each question now has one current conversation and retains older bindings as history. Legacy v1 trees select the most recent active binding on read. Opening history leaves the current binding unchanged.
+- The web app, panel, and both MCP hosts use the selected parent's current conversation. Same-agent branches use native Fork. Cross-agent branches and agent switches use a bounded summary of the current discussion. A switch keeps the same node. Repeated native fork notices reuse the existing child.
+
+### Fixed
+- The Antigravity panel, web server and MCP hosts can locate the Windows Store Codex CLI without inheriting the Codex terminal's PATH. Launch errors distinguish a missing executable from a sign-in problem.
+- Projects opened in the web app now appear in the Antigravity workspace picker. The panel and hooks follow live conversation bindings even when the host reports `scratch`. Manual browsing no longer overwrites the binding.
+- Host-specific thread lookup and deletion checks keep Codex and Antigravity sessions separate. Only the current parent conversation acknowledges child conclusions.
+- Retry transient Windows errors when concurrent processes reclaim a crashed writer's lock.
+- MCP, Sidecar and hook processes now serialize updates to the same workspace, including Markdown export. A crashed local writer's lock can be reclaimed.
+- Concurrent consumers acknowledge only the child conclusions they read. Whole-tree replacements now require the original snapshot via `save(next, original)`. Use `transact()` for edits.
+
 ## [0.2.0] - 2026-12-26
 
 Initial public release of **SessionTree** — tree-structured research discussion management for AI coding and research agents (Google Antigravity first, architected for multi-agent extensibility).

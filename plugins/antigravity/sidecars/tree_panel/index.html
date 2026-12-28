@@ -53,6 +53,27 @@
     <!-- Bottom Node Detail Inspector -->
     <aside id="inspector" class="inspector hidden"></aside>
 
+    <!-- Keep the draft outside the inspector, which is replaced on tree refresh. -->
+    <dialog id="branch-dialog" class="branch-dialog" aria-labelledby="branch-label">
+      <div id="branch-form">
+        <label id="branch-label" for="branch-question">分叉子问题</label>
+        <div class="branch-parent" id="branch-parent"></div>
+        <select id="branch-agent" class="field" aria-label="子问题 Agent">
+          <option value="antigravity">Antigravity</option>
+          <option value="codex">Codex</option>
+        </select>
+        <textarea id="branch-question" class="field textarea" rows="4" required
+          placeholder="输入想单独讨论的问题…" aria-describedby="branch-hint"></textarea>
+        <div id="branch-hint"></div>
+        <label id="branch-node-only-option" hidden><input id="branch-node-only" type="checkbox">仅用节点资料</label>
+        <div id="branch-error" role="alert" hidden></div>
+        <div class="form-actions">
+          <button id="btn-cancel-branch" type="button" class="btn">取消</button>
+          <button id="btn-submit-branch" type="button" class="btn primary" disabled>创建并切换</button>
+        </div>
+      </div>
+    </dialog>
+
     <!-- Non-blocking Toast -->
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
   </div>

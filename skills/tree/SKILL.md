@@ -40,3 +40,7 @@ Read directly from `<user_information>`:
 
 ### 5. `/tree note <text>` (or updating status/references)
 - Call `st_update_node` with `{ workspacePath, currentSessionId, appendNotes: ["<text>"] }` and confirm the note was saved to `.session-tree/TREE.md`.
+
+## 当前对话和历史
+
+每个节点最多一个当前对话。用 `st_get_tree` 查看 `sessions` 和 `historicalNodeId`。用户指定查看、恢复或切换 Agent 时，调用 `st_manage_session`，传 `workspacePath`、`nodeRef` 和 `targetAgent`。查看历史传 `action: open` 和已登记的 `sessionId`，只在明确要求恢复时用 `restore`。换 Agent 用 `switch`，在原节点新建对话，保留历史。CLI 传 `openDesktop: false`。保留工具返回的跳转链接。不要从历史记录推断当前会话或自动把历史对话重新绑定。

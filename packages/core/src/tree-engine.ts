@@ -8,7 +8,7 @@ import type {
   SessionRole,
   SessionTreeDocument,
 } from './schema.js';
-import { SCHEMA_VERSION } from './schema.js';
+import { SCHEMA_VERSION, currentBinding, sessionKey } from './schema.js';
 
 function shortHex(bytes = 4): string {
   return randomBytes(bytes).toString('hex');
@@ -61,33 +61,28 @@ export function isSessionActive(binding: SessionBinding): boolean {
   return (binding.status ?? 'active') === 'active';
 }
 
-export function getLatestSession(
-  node: QuestionNode,
-  preferredAgent?: AgentType,
-): SessionBinding | undefined {
-  const activeSessions = node.sessions.filter(isSessionActive);
-  if (activeSessions.length === 0) return undefined;
-  if (preferredAgent) {
-    for (let i = activeSessions.length - 1; i >= 0; i -= 1) {
-      const s = activeSessions[i];
-      if (s && s.agentType === preferredAgent) return s;
-    }
-  }
-  return activeSessions[activeSessions.length - 1];
+export function getCurrentSession(node: QuestionNode, agent?: AgentType): SessionBinding | undefined {
+  const current = currentBinding(node.sessions);
+  return !agent || current?.agentType === agent ? current : undefined;
 }
 
-export function hasDeletedSessionOnly(node: QuestionNode): boolean {
-  return node.sessions.length > 0 && node.sessions.every((s) => !isSessionActive(s));
+// Compatibility for existing adapters. Filtering is always AFTER selecting the current binding.
+export const getLatestSession = getCurrentSession;
+
+export function hasDeletedSessionOnly(node: QuestionNode, agent?: AgentType): boolean {
+  const sessions = agent ? node.sessions.filter((s) => s.agentType === agent) : node.sessions;
+  return sessions.length > 0 && sessions.every((s) => s.status === 'deleted');
 }
 
 export function getLastKnownProjectContext(
   doc: SessionTreeDocument,
   preferredNode?: QuestionNode,
+  agent?: AgentType,
 ): { projectId?: string; environmentId?: string } {
   if (preferredNode) {
     for (let i = preferredNode.sessions.length - 1; i >= 0; i -= 1) {
       const s = preferredNode.sessions[i];
-      if (s?.projectId) {
+      if (s?.projectId && (!agent || s.agentType === agent)) {
         return { projectId: s.projectId, environmentId: s.environmentId };
       }
     }
@@ -95,7 +90,7 @@ export function getLastKnownProjectContext(
   for (const node of Object.values(doc.nodes)) {
     for (let i = node.sessions.length - 1; i >= 0; i -= 1) {
       const s = node.sessions[i];
-      if (s?.projectId) {
+      if (s?.projectId && (!agent || s.agentType === agent)) {
         return { projectId: s.projectId, environmentId: s.environmentId };
       }
     }
@@ -107,6 +102,7 @@ export function findNodeBySessionId(
   doc: SessionTreeDocument,
   sessionId: string,
   includeDeleted = false,
+  agent?: AgentType,
 ): QuestionNode | null {
   const trimmed = sessionId.trim();
   if (!trimmed) return null;
@@ -115,9 +111,10 @@ export function findNodeBySessionId(
   let bestBoundAt = '';
 
   for (const node of Object.values(doc.nodes)) {
+    const current = getCurrentSession(node);
     for (const s of node.sessions) {
-      if (!includeDeleted && !isSessionActive(s)) continue;
-      if (s.sessionId === trimmed) {
+      if (!includeDeleted && s !== current) continue;
+      if (s.sessionId === trimmed && (!agent || s.agentType === agent)) {
         if (!bestNode || s.boundAt >= bestBoundAt) {
           bestNode = node;
           bestBoundAt = s.boundAt;
@@ -136,6 +133,7 @@ export function resolveNodeRef(
   doc: SessionTreeDocument,
   nodeRef?: string,
   currentSessionId?: string,
+  agent?: AgentType,
 ): QuestionNode | null {
   if (nodeRef && nodeRef.trim().length > 0) {
     const raw = nodeRef.trim();
@@ -152,7 +150,7 @@ export function resolveNodeRef(
   }
 
   if (currentSessionId && currentSessionId.trim().length > 0) {
-    return findNodeBySessionId(doc, currentSessionId);
+    return findNodeBySessionId(doc, currentSessionId, false, agent);
   }
 
   return null;
@@ -269,6 +267,9 @@ export function addRootNode(
   input: AddRootNodeInput,
 ): { doc: SessionTreeDocument; node: QuestionNode; renumberedNodes: RenumberedNodeInfo[] } {
   const now = input.now ?? new Date().toISOString();
+  if (input.session && findNodeBySessionId(doc, input.session.sessionId, true, input.session.agentType)) {
+    throw new Error('该对话已关联问题节点，不能重复绑定。');
+  }
   const normalized = renumberTreeDisplayCodes(doc, now);
   const baseDoc = normalized.doc;
 
@@ -332,6 +333,9 @@ export function branchChildNode(
   renumberedNodes: RenumberedNodeInfo[];
 } {
   const now = input.now ?? new Date().toISOString();
+  if (input.session && findNodeBySessionId(doc, input.session.sessionId, true, input.session.agentType)) {
+    throw new Error('该对话已关联问题节点，不能重复绑定。');
+  }
   const normalized = renumberTreeDisplayCodes(doc, now);
   const baseDoc = normalized.doc;
 
@@ -396,7 +400,7 @@ export interface BindSessionInput {
   binding: Omit<SessionBinding, 'boundAt' | 'role' | 'status'> & {
     role?: SessionRole;
     boundAt?: string;
-    status?: 'active' | 'deleted';
+    status?: SessionBinding['status'];
   };
   now?: string;
 }
@@ -411,31 +415,28 @@ export function bindSessionToNode(
   }
 
   const now = input.now ?? new Date().toISOString();
-  const hasActiveBefore = target.sessions.some(isSessionActive);
-  const role: SessionRole =
-    input.binding.role ?? (!hasActiveBefore ? 'primary' : 'continuation');
-
+  const key = sessionKey(input.binding);
+  const owner = findNodeBySessionId(doc, input.binding.sessionId, true, input.binding.agentType);
+  if (owner && owner.id !== target.id) throw new Error('该对话已关联其他节点。');
+  const previous = target.sessions.find((s) => sessionKey(s) === key);
   const fullBinding: SessionBinding = {
-    agentType: input.binding.agentType,
-    sessionId: input.binding.sessionId,
-    projectId: input.binding.projectId,
-    environmentId: input.binding.environmentId,
-    openUri: input.binding.openUri,
-    titleSnapshot: input.binding.titleSnapshot,
-    role,
+    ...previous,
+    ...input.binding,
+    role: input.binding.role ?? previous?.role ?? (target.sessions.length ? 'continuation' : 'primary'),
     status: input.binding.status ?? 'active',
-    boundAt: input.binding.boundAt ?? now,
+    boundAt: input.binding.boundAt ?? previous?.boundAt ?? now,
   };
-
-  // Deduplicate if same agentType + sessionId already exists, moving it to the end as most recent
-  const filtered = target.sessions.filter(
-    (s) => !(s.agentType === fullBinding.agentType && s.sessionId === fullBinding.sessionId),
-  );
+  if (isSessionActive(fullBinding)) delete fullBinding.deletedAt;
+  const sessions = target.sessions.map((s): SessionBinding => {
+    if (s === previous) return fullBinding;
+    return isSessionActive(fullBinding) && isSessionActive(s) ? { ...s, status: 'historical' } : s;
+  });
+  if (!previous) sessions.push(fullBinding);
 
   const nextRevision = doc.revision + 1;
   const updatedNode: QuestionNode = {
     ...target,
-    sessions: [...filtered, fullBinding],
+    sessions,
     updatedAt: now,
   };
 
@@ -579,10 +580,13 @@ export function updateNode(
 export function collectUnsyncedChildConclusions(
   doc: SessionTreeDocument,
   parentNodeId: string,
+  agent?: AgentType,
 ): QuestionNode[] {
   const parent = doc.nodes[parentNodeId];
   if (!parent) return [];
 
+  const binding = getCurrentSession(parent);
+  if (agent && binding && binding.agentType !== agent) return [];
   const unsynced: QuestionNode[] = [];
   for (const childId of parent.childIds) {
     const child = doc.nodes[childId];
@@ -591,7 +595,8 @@ export function collectUnsyncedChildConclusions(
       child.conclusionSummary.trim().length > 0 ||
       child.status === 'resolved' ||
       child.status === 'parked';
-    const syncedRev = child.lastSyncedToParentRevision ?? 0;
+    const syncedRev = child.lastSyncedToParentSession === (binding && sessionKey(binding))
+      ? child.lastSyncedToParentRevision ?? 0 : 0;
     if (hasConclusion && child.lastChangedRevision > syncedRev) {
       unsynced.push(child);
     }
@@ -603,6 +608,7 @@ export function markChildrenSyncedToParent(
   doc: SessionTreeDocument,
   childIds: string[],
   now = new Date().toISOString(),
+  agent?: AgentType,
 ): SessionTreeDocument {
   if (childIds.length === 0) return doc;
   const nextNodes = { ...doc.nodes };
@@ -611,13 +617,17 @@ export function markChildrenSyncedToParent(
   for (const id of childIds) {
     const child = nextNodes[id];
     if (!child) continue;
-    if (child.lastSyncedToParentRevision !== child.lastChangedRevision) {
-      nextNodes[id] = {
-        ...child,
-        lastSyncedToParentRevision: child.lastChangedRevision,
-      };
-      mutated = true;
-    }
+    const parent = child.parentId && doc.nodes[child.parentId];
+    const binding = parent ? getCurrentSession(parent) : undefined;
+    if (agent && binding && agent !== binding.agentType) continue;
+    const key = binding && sessionKey(binding);
+    if (child.lastSyncedToParentSession === key && child.lastSyncedToParentRevision === child.lastChangedRevision) continue;
+    nextNodes[id] = {
+      ...child,
+      lastSyncedToParentSession: key,
+      lastSyncedToParentRevision: child.lastChangedRevision,
+    };
+    mutated = true;
   }
 
   if (!mutated) return doc;
@@ -653,6 +663,7 @@ export function markSessionsDeleted(
   doc: SessionTreeDocument,
   deletedSessionIds: Iterable<string>,
   now = new Date().toISOString(),
+  agent?: AgentType,
 ): { doc: SessionTreeDocument; affectedNodeIds: string[]; detachedCount: number } {
   const deletedSet = new Set(
     Array.from(deletedSessionIds)
@@ -670,7 +681,7 @@ export function markSessionsDeleted(
   for (const [nodeId, node] of Object.entries(doc.nodes)) {
     let nodeMutated = false;
     const nextSessions = node.sessions.map((s) => {
-      if (isSessionActive(s) && deletedSet.has(s.sessionId)) {
+      if (s.status !== 'deleted' && (!agent || s.agentType === agent) && deletedSet.has(s.sessionId)) {
         nodeMutated = true;
         detachedCount += 1;
         return {

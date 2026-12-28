@@ -1,64 +1,83 @@
 import type { QuestionNode, SessionTreeDocument } from './schema.js';
 import { getAncestorChain } from './tree-engine.js';
 
-/**
- * Generates the initial user message sent automatically into a newly spawned child conversation
- * (or pasted manually when running offline / in an agent without programmatic session creation).
- */
+/** Manual full replay can include ancestors. Automatic handoffs stay on one node. */
+export function buildParentContextSummary(parent: QuestionNode, doc?: SessionTreeDocument): string {
+  const records = [parent];
+  if (doc && !parent.contextSummary) {
+    for (const ancestor of getAncestorChain(doc, parent.id).reverse()) {
+      records.push(ancestor);
+      if (ancestor.contextSummary) break;
+    }
+  }
+  return records.map(parentRecord).join('\n');
+}
+
+function parentRecord(parent: QuestionNode): string {
+  return [
+    `父问题：${parent.question}`,
+    parent.contextSummary && `已有背景：${parent.contextSummary}`,
+    parent.conclusionSummary && `当前结论或搁置说明：${parent.conclusionSummary}`,
+    ...parent.notes.map((note) => `讨论笔记：${note}`),
+    ...parent.references.map((ref) => `关联文件：${ref.path}`),
+  ].filter(Boolean).join('\n');
+}
+
+function inheritedContext(doc: SessionTreeDocument, node: QuestionNode): string {
+  const parent = node.parentId && doc.nodes[node.parentId];
+  return node.contextSummary || (parent ? buildParentContextSummary(parent, doc) : '');
+}
+
+/** Bounded, local extractive summary. Only accept visible discussion text from
+ * the source adapter, never tool traces, instructions, or a serialized turn. */
+export function compressDiscussion(messages: { user?: string; answer?: string }[]): string {
+  const recent: string[] = [];
+  for (const message of [...messages].reverse()) {
+    const text = (message.answer || message.user || '')
+      .replace(/```[\s\S]*?(?:```|$)/g, '')
+      .replace(/<environment_context>[\s\S]*?<\/environment_context>/g, '')
+      .replace(/\s+/g, ' ').trim();
+    if (!text || /^(?:\$session-tree:|\/(?:tree|back|subq)\b)/.test(text)) continue;
+    const limit = message.answer ? 520 : 200;
+    const excerpt = text.length > limit ? text.slice(0, limit - 1).replace(/[^。！？.!?]{1,100}$/, '') + '…' : text;
+    recent.unshift((message.answer ? '进展：' : '需求：') + excerpt);
+    if (recent.length === 4) break;
+  }
+  return recent.join('\n');
+}
+
+/** A handoff contains just this node's durable facts and the current discussion.
+ * Do not recursively expand the ancestor chain or collect sibling branches. */
+export function buildHandoffSummary(node: QuestionNode, discussion = ''): string {
+  const facts = [node.contextSummary.slice(0, 700), ...node.notes.slice(-3),
+    ...node.references.slice(-3).map(ref => ref.path)].filter(Boolean).join('\n').slice(0, 1100);
+  return [
+    '父问题：' + node.question.slice(0, 1200),
+    facts && '背景与约束：' + facts,
+    node.conclusionSummary && '已记录结论：' + node.conclusionSummary.slice(0, 800),
+    discussion && '当前对话摘要：\n' + discussion.slice(0, 2200),
+  ].filter(Boolean).join('\n');
+}
+
 export function buildSubquestionBootstrapPrompt(
   doc: SessionTreeDocument,
   childNode: QuestionNode,
 ): string {
-  const ancestors = getAncestorChain(doc, childNode.id);
-  const parent = ancestors[ancestors.length - 1];
+  const parent = childNode.parentId && doc.nodes[childNode.parentId];
+  const background = childNode.contextSummary || (parent && buildHandoffSummary(parent));
+  return [background, '子问题：' + childNode.question].filter(Boolean).join('\n\n');
+}
 
-  const lines: string[] = [];
-  lines.push(`# 科研子问题讨论：[${childNode.displayCode}] ${childNode.title}`);
-  lines.push('');
-
-  if (ancestors.length > 0) {
-    const breadcrumb = [...ancestors, childNode]
-      .map((n) => `[${n.displayCode}] ${n.title}`)
-      .join(' → ');
-    lines.push(`- **所属课题树**：${doc.title}`);
-    lines.push(`- **问题脉络**：${breadcrumb}`);
-    lines.push('');
-  }
-
-  if (childNode.contextSummary) {
-    lines.push('## 父问题背景与已知约束');
-    lines.push(childNode.contextSummary);
-    lines.push('');
-  }
-
-  // Include resolved sibling conclusions if any exist, preventing redundant work
-  if (parent) {
-    const resolvedSiblings = parent.childIds
-      .map((id) => doc.nodes[id])
-      .filter(
-        (n): n is QuestionNode =>
-          Boolean(n) && n!.id !== childNode.id && n!.conclusionSummary.trim().length > 0,
-      );
-
-    if (resolvedSiblings.length > 0) {
-      lines.push('## 相关兄弟子问题已有结论（供参考）');
-      for (const sib of resolvedSiblings) {
-        const tag = sib.status === 'resolved' ? '已解决' : '已搁置';
-        lines.push(`- **[${sib.displayCode}] ${sib.title}（${tag}）**：${sib.conclusionSummary}`);
-      }
-      lines.push('');
-    }
-  }
-
-  lines.push('## 当前子问题目标');
-  lines.push(childNode.question);
-  lines.push('');
-  lines.push('---');
-  lines.push(
-    '> 请聚焦于上述子问题展开分析与推导，给出清晰的思路、初步判断或需要进一步澄清的关键点。（讨论结束得出结论或决定搁置时，我将使用 `/back` 将结论沉淀回问题树并返回父问题。）',
-  );
-
-  return lines.join('\n');
+/** A deferred branch can be edited before the new thread is opened. Keep those edits. */
+export function buildBoundNodePrompt(
+  doc: SessionTreeDocument,
+  node: QuestionNode,
+): string {
+  const isFreshChild = node.parentId && node.sessions.length === 1 && node.status === 'active' &&
+    !node.conclusionSummary && !node.notes.length && !node.references.length && !node.childIds.length;
+  return isFreshChild
+    ? buildSubquestionBootstrapPrompt(doc, node)
+    : buildNodeReplayPrompt(doc, node);
 }
 
 /**
@@ -92,9 +111,10 @@ export function buildNodeReplayPrompt(
   lines.push(node.question);
   lines.push('');
 
-  if (node.contextSummary) {
+  const background = inheritedContext(doc, node);
+  if (background) {
     lines.push('## 背景与约束摘要');
-    lines.push(node.contextSummary);
+    lines.push(background);
     lines.push('');
   }
 

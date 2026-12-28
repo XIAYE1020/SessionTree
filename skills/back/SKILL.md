@@ -35,6 +35,4 @@ Read directly from `<user_information>`:
 
 4. **Present the recorded conclusion and parent jump link**:
    - Display the exact `conclusionSummary` written to the node (mentioning that if they want any wording adjusted, you can revise it immediately via `st_update_node`).
-   - Prominently display the clickable jump-back link to the parent conversation:
-     `[↩️ 点击回到父问题 [<parentCode>] <parentTitle> 继续主线](conversation://<parentSessionId>)`
-   - Note that when they click back to the parent conversation and send their next message, the parent conversation will automatically receive this new conclusion.
+   - Use `parentNavigation.markdownLink` from the tool as returned, including Codex links. Only the current parent conversation receives child conclusions. Never build a link from a previous binding.

@@ -1,10 +1,12 @@
 import {
-  getLatestSession,
+  compressDiscussion,
+  getCurrentSession,
   type AdapterCapabilities,
   type AgentAdapter,
   type CreateChildSessionRequest,
   type CreateChildSessionResult,
   type ExternalSessionInfo,
+  type ForkSessionRequest,
   type NavigationGuide,
   type QuestionNode,
   type SessionLiveness,
@@ -39,6 +41,7 @@ export class AntigravityAdapter implements AgentAdapter {
   getCapabilities(): AdapterCapabilities {
     return {
       canCreateSession: true,
+      canForkSession: true,
       canAutoPromptNewSession: true,
       canUpdateSessionMeta: true,
       canDeepLinkInMarkdown: true,
@@ -107,6 +110,24 @@ export class AntigravityAdapter implements AgentAdapter {
     }
   }
 
+  async summarizeSession(sessionId: string): Promise<string> {
+    const client = this.getClient();
+    if (!client) return '';
+    return compressDiscussion(await client.getDiscussion(sessionId));
+  }
+
+  async forkSession(req: ForkSessionRequest): Promise<CreateChildSessionResult> {
+    const client = this.getClient();
+    if (!client) return { created: false, error: '未连接到 Antigravity，无法调用原生 Fork。' };
+    try {
+      const fork = await client.forkConversation(req.parentSessionId, req.initialPrompt);
+      return this.finishChildSession(req, fork.newCascadeId,
+        fork.newProjectId || req.projectId, fork.newEnvironmentId || req.environmentId);
+    } catch (err) {
+      return { created: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
   async createChildSession(req: CreateChildSessionRequest): Promise<CreateChildSessionResult> {
     const client = this.getClient();
     if (!client) {
@@ -144,43 +165,29 @@ export class AntigravityAdapter implements AgentAdapter {
         ...(req.initialPrompt ? { prompt: [{ text: req.initialPrompt }] } : {}),
       });
 
-      // Best-effort annotation update to group parent & children under the same conversationGroupId
-      if (req.groupId || req.tags.length > 0) {
-        try {
-          await client.updateConversation({
-            conversationId: created.id,
-            annotations: {
-              title: req.title,
-              ...(req.tags.length > 0 ? { tags: req.tags } : {}),
-              ...(req.groupId ? { conversationGroupId: req.groupId } : {}),
-            },
-          });
-        } catch {
-          // Non-fatal: conversation is already created and holds metadata.tags
-        }
-      }
-
-      const openUri = buildConversationUri(created.id);
-      return {
-        created: true,
-        session: {
-          agentType: 'antigravity',
-          sessionId: created.id,
-          projectId: created.metadata?.projectId ?? projectId,
-          environmentId: created.metadata?.environmentId ?? environmentId,
-          openUri,
-          role: 'primary',
-          status: 'active',
-          titleSnapshot: req.title,
-          boundAt: new Date().toISOString(),
-        },
-      };
+      return this.finishChildSession(req, created.id,
+        created.metadata?.projectId ?? projectId, created.metadata?.environmentId ?? environmentId);
     } catch (err) {
       return {
         created: false,
         error: err instanceof Error ? err.message : String(err),
       };
     }
+  }
+
+  private async finishChildSession(
+    req: CreateChildSessionRequest, sessionId: string, projectId?: string, environmentId?: string,
+  ): Promise<CreateChildSessionResult> {
+    // Annotation failures must never trigger another fork or first turn.
+    await this.updateSessionMeta(sessionId, { title: req.title, tags: req.tags, groupId: req.groupId });
+    return {
+      created: true,
+      session: {
+        agentType: 'antigravity', sessionId, projectId, environmentId,
+        openUri: buildConversationUri(sessionId), role: 'primary', status: 'active',
+        titleSnapshot: req.title, boundAt: new Date().toISOString(),
+      },
+    };
   }
 
   async updateSessionMeta(sessionId: string, patch: SessionMetaPatch): Promise<boolean> {
@@ -204,7 +211,7 @@ export class AntigravityAdapter implements AgentAdapter {
   }
 
   buildNavigationGuide(node: QuestionNode, labelPrefix = '进入对话'): NavigationGuide {
-    const agySession = getLatestSession(node, 'antigravity');
+    const agySession = getCurrentSession(node, 'antigravity');
     if (agySession) {
       const openUri = agySession.openUri || buildConversationUri(agySession.sessionId);
       return {

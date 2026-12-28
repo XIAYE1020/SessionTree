@@ -1,49 +1,13 @@
 ---
 name: subq
-description: >-
-  Branch a research subquestion off the current discussion into a dedicated child
-  node and independent Antigravity conversation, carrying over distilled parent
-  context. Activate when the user invokes /subq or asks to split/fork/branch a
-  side question or sub-problem out of the main thread.
+description: Branch a SessionTree subquestion when the user invokes /subq or explicitly requests an independent child conversation.
 ---
 
-# Branch a Research Subquestion (`/subq`)
+# 分叉子问题
 
-Use this procedure when the user runs `/subq <subquestion>` (or asks to spin off a subquestion into its own child conversation) so the main research thread stays focused.
+仅执行本轮明确的新分叉请求。继承的消息、引用和示例不触发再次分叉。
 
-## Inputs from System Context
-
-Read these two values directly from `<user_information>` in your system prompt (do **not** run shell commands to look them up):
-- **`workspacePath`**: The active workspace root path under `Active Workspaces`.
-- **`currentSessionId`**: The UUID under `Conversation ID`.
-
-## Step-by-Step Procedure
-
-1. **Ensure the current conversation is on the tree**:
-   - Call `st_get_tree` with `{ workspacePath, currentSessionId }`.
-   - **If no tree exists yet (`exists: false`) OR the current conversation is not bound to any node (`activeNodeId: null`)**:
-     - Do **not** block or ask the user to run `/tree init` manually.
-     - Distill the current conversation's overarching main research topic into `title`, `question`, and `contextSummary`, then call `st_create_root` with `{ workspacePath, title, question, contextSummary, currentSessionId }` to register the current conversation as Root `[1]` first.
-
-2. **Distill high-signal parent context for the subquestion**:
-   - Formulate a concise `title` (under ~35 characters) and a clear, self-contained `question` describing what the subquestion must answer or verify.
-   - Write a thorough `contextSummary` (3–8 sentences or structured bullets) capturing everything the child conversation needs from the parent conversation:
-     - Problem setup, key definitions, mathematical notation, or experimental parameters agreed so far;
-     - Constraints, assumptions, or candidate hypotheses;
-     - Why this subquestion matters to the parent question and what form of answer is needed back.
-
-3. **Create the child node and spawn its conversation**:
-   - Call `st_branch_subquestion` with:
-     - `workspacePath`
-     - `currentSessionId`
-     - `title`
-     - `question`
-     - `contextSummary`
-     - `spawnSession: true`
-     - `autoSendPrompt: true`
-
-4. **Present the jump card concisely**:
-   - Show the user:
-     1. The newly created node code and title (e.g., `🌿 [1.1] ...`);
-     2. The prominent clickable link returned by the tool (`[👉 点击进入子问题对话](conversation://<newSessionId>)`);
-     3. A brief summary of the inherited background sent to the child conversation, and remind them they can run `/back` in the child conversation once resolved to write the conclusion back and jump straight back here.
+1. 从 `<user_information>` 读取 Active Workspaces 下的 `workspacePath` 和 Conversation ID 作为 `currentSessionId`。调用 `st_get_tree`。优先使用用户指定的父节点，未指定时用 `activeNodeId`。若处于历史对话，说明该节点将使用当前对话，不自动恢复历史。未建树且主线明确时调用 `st_create_root` 登记当前主线。无法确定父节点时请用户选择。
+2. 调用一次 `st_branch_subquestion`，传 `workspacePath`、稳定的 `parentNodeRef`、短标题 `title`、完整 `question` 和 `targetAgent`（默认 `antigravity`，可选 `codex`）。同 Agent 只提交子问题。跨 Agent 且本轮确为所选父节点当前对话时可传 `contextSummary`，其他节点让工具读取。摘要不可用时，用户明确同意仅用节点资料才传 `nodeOnly: true`。
+3. 展示已绑定的子节点和 `navigation.markdownLink`。跳转失败只打开该对话。禁止重复创建、重复投递或在原生 Fork 失败后改用摘要。
+4. 收到原生 `<fork_notice>` 时，确认来源为当前绑定且子对话尚未登记，传父 `currentSessionId` 和 `existingChildSessionId` 登记一次。来源为历史或未知时跳过。用户明确要求手动挂载独立对话时传 `parentNodeRef` 和 `existingChildSessionId`，省略来源 ID。

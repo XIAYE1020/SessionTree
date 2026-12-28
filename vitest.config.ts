@@ -5,6 +5,8 @@ export default defineConfig({
   resolve: {
     alias: {
       '@session-tree/core': resolve(__dirname, 'packages/core/src/index.ts'),
+      '@session-tree/adapter-codex/desktop': resolve(__dirname, 'packages/adapters/codex/src/desktop.ts'),
+      '@session-tree/adapter-codex': resolve(__dirname, 'packages/adapters/codex/src/index.ts'),
       '@session-tree/adapter-antigravity': resolve(
         __dirname,
         'packages/adapters/antigravity/src/index.ts',
