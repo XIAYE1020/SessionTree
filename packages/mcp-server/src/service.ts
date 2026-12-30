@@ -872,7 +872,7 @@ export class SessionTreeService {
         return { doc: null, result: { doc: existing, node: target } };
       }
       if (target.sessions.some(s => s.agentType === agentType && s.sessionId === params.sessionId.trim() &&
-          s.status === 'historical')) throw new Error('该对话属于历史记录，请明确选择“恢复为当前”。');
+          s.status === 'historical')) throw new Error('该对话属于历史记录，请在历史对话中选择“设为当前对话”。');
       const bound = bindSessionToNode(existing, {
         nodeId: target.id,
         binding: {
@@ -981,14 +981,14 @@ export class SessionTreeService {
       const target = resolveNodeRef(existing, params.nodeRef);
       const history = target?.sessions.find(s => s.agentType === this.agentType &&
         s.sessionId === params.sessionId && s.status === 'historical');
-      if (!target || !history) throw new Error('未找到可恢复的历史对话。');
+      if (!target || !history) throw new Error('未找到所选的历史对话。');
       const bound = bindSessionToNode(existing, { nodeId: target.id, binding: { ...history, status: 'active' } });
       return { doc: bound.doc, result: { ...bound, session: getCurrentSession(bound.node)! } };
     });
     await this.notifyWorkspace(params.workspacePath, session.sessionId, session.projectId);
     const navigation = this.navigation(node, store.workspacePath);
     return {
-      markdown: ['已恢复当前对话，节点与历史记录已保留。', ...navigationLines(navigation)].join('\n'),
+      markdown: ['已将所选对话设为当前对话，节点与历史记录已保留。', ...navigationLines(navigation)].join('\n'),
       data: { treeId: doc.treeId, revision: doc.revision, node, session, navigation },
     };
   }
@@ -1027,14 +1027,14 @@ export class SessionTreeService {
 
     if (!createRes.created || !createRes.session?.sessionId || createRes.session.agentType !== this.agentType) {
       throw new Error(
-        createRes.error || '无法自动创建续接对话，请检查本地 ConversationService 连接状态。',
+        createRes.error || '无法自动新建对话，请检查本地 ConversationService 连接状态。',
       );
     }
 
     const newSession = createRes.session;
     const { doc, node } = await store.transact((latest) => {
       if (!latest || latest.treeId !== existing.treeId) {
-        throw new Error('续接期间问题树已被删除或替换，请刷新后重试。');
+        throw new Error('新建对话时问题树已被删除或替换，请刷新后重试。');
       }
       assertSameCurrent(latest.nodes[target.id], source, newSession);
       if (findNodeBySessionId(latest, newSession.sessionId, true, this.agentType)) {

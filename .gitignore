@@ -7,6 +7,11 @@ coverage/
 plugins/antigravity/dist/
 plugins/antigravity/skills/
 plugins/antigravity/sidecars/tree_panel/main.mjs
+plugins/antigravity/sidecars/tree_panel/icons.svg
+plugins/antigravity/sidecars/tree_panel/shared.css
+plugins/antigravity/sidecars/tree_panel/tree.html
+plugins/antigravity/sidecars/tree_panel/tree.css
+plugins/antigravity/sidecars/tree_panel/tree.js
 plugins/codex/.mcp.json
 .session-tree/
 .session-tree-test-tmp/

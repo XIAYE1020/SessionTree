@@ -1,6 +1,6 @@
 {
   "name": "@session-tree/mcp-server",
-  "version": "0.2.0",
+  "version": "1.0.0",
   "description": "MCP server exposing SessionTree tools for research question branching and resolution.",
   "license": "MIT",
   "type": "module",

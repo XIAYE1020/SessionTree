@@ -1,10 +1,10 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { lstat, readFile, realpath } from 'node:fs/promises';
-import { basename, isAbsolute, join, resolve } from 'node:path';
+import { lstat, mkdir, readFile, realpath } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
 import {
-  SessionTreeStore, buildNodeReplayPrompt, NodeStatusSchema, SESSION_TREE_DIR,
+  SessionTreeStore, buildNodeReplayPrompt, NodeStatusSchema, SESSION_TREE_DIR, writeFileAtomic,
   type QuestionNode, type SessionBinding,
 } from '@session-tree/core';
 import { loadWorkspaceRegistry } from '@session-tree/adapter-antigravity';
@@ -17,6 +17,8 @@ const agent = z.enum(['codex', 'antigravity']);
 const question = z.string().trim().min(1).max(16000);
 const title = z.string().trim().min(1).max(180);
 const target = z.object({ treeId, nodeId: ref });
+const view = z.object({ path: z.string().max(4096), selection: target.nullable() });
+const remember = z.object({ selection: target.nullable(), viewedAt: z.number().finite().nonnegative().optional() });
 const launch = target.extend({ agent, expectedSource: z.string().optional(), nodeOnly: z.boolean().optional(), requestId: z.string().uuid() });
 const branch = launch.extend({ question });
 const edit = target.extend({
@@ -28,6 +30,8 @@ export interface WebOptions extends DesktopOptions {
   assets: string;
   workspaces: string[];
   includeKnown?: boolean;
+  /** Only the tray persists browser positions, separately from project and Agent data. */
+  viewFile?: string;
 }
 
 async function readBody(req: IncomingMessage) {
@@ -68,25 +72,58 @@ async function checkProject(path: string) {
 
 export async function createWebServer(options: WebOptions) {
   const projects = new Map<string, string>();
-  async function register(path: string, announce = true) {
-    const folder = await checkProject(path);
-    // Publish even an empty project or an existing tab being re-added. Do not
-    // associate the current host conversation with a folder the user is browsing.
-    if (announce) await options.onAntigravityActivity?.({ workspacePath: folder });
+  const viewFile = options.viewFile;
+  const views = new Map<string, { selection: z.infer<typeof target> | null; viewedAt: number }>();
+  let lastProject: string | undefined;
+  let saving = Promise.resolve();
+  function registerFolder(folder: string) {
     for (const [key, known] of projects) if (known === folder) return key;
     const key = randomUUID();
     projects.set(key, folder);
     return key;
   }
+  async function register(path: string) {
+    const folder = await checkProject(path);
+    // Only explicit opens publish a workspace to the host.
+    await options.onAntigravityActivity?.({ workspacePath: folder });
+    return registerFolder(folder);
+  }
   for (const path of options.workspaces) await register(resolve(path));
-  if (options.includeKnown) {
-    for (const entry of loadWorkspaceRegistry().workspaces) {
-      if (typeof entry?.workspacePath !== 'string') continue;
-      const folder = await checkProject(entry.workspacePath).catch(() => null);
-      if (folder && new SessionTreeStore(folder).exists()) await register(folder, false);
+  if (viewFile) {
+    const saved = await readFile(viewFile, 'utf8')
+      .then(raw => z.array(z.unknown()).parse(JSON.parse(raw)).slice(0, 50)).catch(() => []);
+    for (let index = saved.length - 1; index >= 0; index--) {
+      const item = view.safeParse(saved[index]);
+      if (!item.success) continue;
+      const folder = await checkProject(item.data.path).catch(() => null);
+      if (!folder) continue;
+      const id = registerFolder(folder);
+      if (index === 0) lastProject = id;
+      // The file is newest first. Times only order clicks in this server run.
+      views.set(id, { selection: item.data.selection, viewedAt: -index });
     }
   }
-  const list = () => Array.from(projects, ([id, path]) => ({ id, path, name: basename(path) || path }));
+  async function listProjects() {
+    // Login can precede either Agent. Discover on a page/picker open, never
+    // on the polling timer. Keep IDs stable for other tabs and their drafts.
+    const registered = new Set(projects.values());
+    const paths = new Set(registered);
+    if (options.includeKnown) {
+      for (const entry of loadWorkspaceRegistry(options.pluginDataDir).workspaces) {
+        if (typeof entry?.workspacePath === 'string') paths.add(entry.workspacePath);
+      }
+    }
+    const folders = await Promise.all(Array.from(paths, async path => {
+      const folder = await checkProject(path).catch(() => null);
+      if (registered.has(path)) return folder === path ? folder : null;
+      return folder && new SessionTreeStore(folder).exists() ? folder : null;
+    }));
+    const result = [];
+    for (const path of new Set(folders)) {
+      if (path) result.push({ id: registerFolder(path), path, name: basename(path) || path });
+    }
+    return result;
+  }
   const adapterFor = options.adapter ?? desktopAdapter;
   // Keep a short-lived result for retried POSTs. An interrupted HTTP response
   // must not start a second paid turn or append the same child twice.
@@ -112,26 +149,52 @@ export async function createWebServer(options: WebOptions) {
   }
 
   async function api(route: string, body: unknown) {
-    if (route === 'projects') return { projects: list() };
+    if (route === 'projects') {
+      const available = await listProjects();
+      const recent = available.find(p => p.id === lastProject);
+      return { projects: available, remember: !!viewFile, lastProject: recent?.id };
+    }
     if (route === 'add-project') {
       const { path } = z.object({ path: z.string().trim().min(1).max(4096) }).parse(body);
       const id = await register(path);
-      return { id, projects: list() };
+      return { id, projects: await listProjects() };
     }
     const { project } = z.object({ project: z.string().uuid() }).parse(body);
     const workspacePath = projects.get(project);
     if (!workspacePath) throw new Error('项目列表已更新，请刷新网页。');
+    const receivedAt = performance.timeOrigin + performance.now();
     if (await checkProject(workspacePath) !== workspacePath) {
       throw new Error('项目路径已更改，请重新打开项目。');
     }
     const store = new SessionTreeStore(workspacePath);
+    if (route === 'remember' && viewFile) {
+      const input = remember.parse(body);
+      // Keepalive requests from different tabs can arrive out of order. The
+      // browser and server run on the same host. Never accept a future time.
+      const viewedAt = Math.min(input.viewedAt ?? receivedAt, receivedAt);
+      if ((views.get(project)?.viewedAt ?? -1) > viewedAt) return {};
+      views.delete(project);
+      views.set(project, { selection: input.selection, viewedAt });
+      const ordered = Array.from(views).reverse().sort((a, b) => b[1].viewedAt - a[1].viewedAt);
+      lastProject = ordered[0]![0];
+      const data = JSON.stringify(ordered.slice(0, 50).map(([id, { selection }]) => ({ path: projects.get(id), selection })));
+      saving = saving.catch(() => {}).then(async () => {
+        await mkdir(dirname(viewFile), { recursive: true });
+        await writeFileAtomic(viewFile, data);
+      });
+      await saving;
+      return {};
+    }
     const codex = adapterFor('codex', workspacePath);
     if (route === 'tree') {
       const tree = await store.load();
       const antigravity = adapterFor('antigravity', workspacePath);
       const nativeForkAgents = [codex, antigravity]
         .filter(adapter => adapter.getCapabilities().canForkSession).map(adapter => adapter.agentType);
-      return { tree, agy: await antigravity.isAvailable(), nativeForkAgents };
+      const selected = views.get(project)?.selection;
+      const lastNode = selected && selected.treeId === tree?.treeId && tree.nodes[selected.nodeId]
+        ? selected.nodeId : undefined;
+      return { tree, agy: await antigravity.isAvailable(), nativeForkAgents, lastNode };
     }
     const service = new SessionTreeService(codex);
     if (route === 'root') {
@@ -182,6 +245,7 @@ export async function createWebServer(options: WebOptions) {
 
   const files = new Map([
     ['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']],
+    ['/shared.css', ['shared.css', 'text/css']],
     ['/styles.css', ['styles.css', 'text/css']], ['/icons.svg', ['icons.svg', 'image/svg+xml']],
     ['/favicon.svg', ['favicon.svg', 'image/svg+xml']],
   ]);

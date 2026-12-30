@@ -4,61 +4,67 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>SessionTree · 问题树</title>
+  <link rel="stylesheet" href="/shared.css">
   <link rel="stylesheet" href="/styles.css">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <script src="/app.js" defer></script>
 </head>
 <body>
   <header class="bar">
-    <div class="identity"><span data-icon="brand"></span>SessionTree</div>
+    <div class="identity"><span class="st-brand" data-icon="brand"></span><span class="wordmark">SessionTree</span></div>
     <button id="workspace" class="plain" aria-label="切换项目"><span data-icon="folder"></span><b id="project">选择项目</b><span data-icon="down"></span></button>
     <div class="spacer"></div>
-    <span id="sync">连接中</span>
+    <span id="sync" role="status">连接中</span>
+    <button id="open-md" hidden class="plain square" data-icon="file" title="打开 TREE.md" aria-label="打开 TREE.md"></button>
     <button id="refresh" class="plain square" data-icon="refresh" title="刷新问题树" aria-label="刷新问题树"></button>
-    <button id="new" class="primary"><span data-icon="plus"></span>新建根问题</button>
+    <button id="new" class="primary" title="新建根问题" aria-label="新建根问题"><span data-icon="plus"></span><span class="new-label">新建根问题</span></button>
   </header>
   <main>
     <section class="panel explorer">
       <div class="top">
         <div class="row">
-          <h1>问题树</h1>
+          <h1>问题树</h1><span id="tree-name" hidden></span>
           <div class="spacer"></div>
-          <div class="view">
+          <div id="zoom" hidden><button class="plain square" id="out" data-icon="minus" aria-label="缩小"></button><button class="plain" id="reset" title="还原缩放">100%</button><button class="plain square" id="in" data-icon="plus" aria-label="放大"></button></div>
+          <div class="segmented" role="group" aria-label="视图">
             <button id="list" aria-pressed="true"><span data-icon="list"></span>列表</button>
             <button id="map" aria-pressed="false"><span data-icon="map"></span>导图</button>
           </div>
         </div>
         <label class="search"><span data-icon="search"></span><input type="search" id="search" placeholder="搜索编号、问题或结论" aria-label="搜索问题"><kbd>/</kbd></label>
-        <div id="filters" class="row"></div>
+        <div id="filters" class="filters" role="group" aria-label="筛选状态"></div>
       </div>
       <div id="canvas" tabindex="0"><div id="tree"></div></div>
-      <div id="zoom" hidden><button class="plain square" id="out" data-icon="minus" aria-label="缩小"></button><button class="plain" id="reset" title="还原缩放">100%</button><button class="plain square" id="in" data-icon="plus" aria-label="放大"></button></div>
       <footer class="row"><span data-icon="folder"></span><span id="path"></span><span class="spacer"></span><span id="revision"></span></footer>
     </section>
     <aside class="panel inspector" id="inspector" hidden>
       <div id="detail"></div>
-      <form id="compose">
-        <label for="draft" class="row"><span data-icon="branch"></span>分叉子问题<span id="parent"></span></label>
-        <textarea id="draft" rows="3" maxlength="16000" placeholder="基于这个节点，你想继续研究什么？" required></textarea>
-        <div id="agents" class="row">
+      <form id="compose" hidden aria-labelledby="composer-label">
+        <div class="row composer-heading">
+          <label id="composer-label" for="draft" class="row"><span data-icon="branch"></span>分叉子问题</label>
+          <span id="parent"></span>
+          <button type="button" class="plain square" id="collapse-compose" data-icon="down" title="收起输入框 (Esc)" aria-label="收起分叉输入框"></button>
+        </div>
+        <textarea id="draft" rows="3" maxlength="16000" placeholder="输入想单独讨论的问题…" required></textarea>
+        <div id="agents" class="agent-picker" role="group" aria-label="选择 Agent">
           <button type="button" data-agent="codex"><span data-icon="codex"></span>Codex</button>
           <button type="button" data-agent="antigravity"><span data-icon="antigravity"></span>Antigravity</button>
         </div>
-        <div id="notice" role="status" hidden></div>
-        <button id="launch" type="submit" class="primary" disabled><span id="launch-title">创建并切换</span><span data-icon="send"></span></button>
         <label id="node-only-option" class="node-only" hidden><input type="checkbox" id="node-only">仅用节点资料</label>
+        <div id="notice" role="status" hidden></div>
+        <button id="launch" type="button" class="primary" disabled><span id="launch-title">创建并打开</span><span data-icon="send"></span></button>
         <small><span id="branch-mode"></span> · Enter 发送，Shift + Enter 换行</small>
       </form>
     </aside>
   </main>
-  <dialog id="modal">
+  <dialog id="modal" aria-labelledby="heading">
     <form id="form">
       <div class="row"><h2 id="heading"></h2><div class="spacer"></div><button id="close" type="button" class="plain square" data-icon="x" aria-label="关闭"></button></div>
       <div id="fields"></div>
       <p id="error" role="alert"></p>
-      <div class="row buttons"><button type="button" id="cancel">取消</button><button class="primary" id="confirm">保存</button></div>
+      <div class="row buttons"><button type="button" id="cancel">取消</button><button type="button" class="primary" id="confirm">保存</button></div>
     </form>
   </dialog>
-  <div id="toast" role="status" hidden></div>
+  <div id="toast" class="toast" role="status" hidden></div>
 </body>
 </html>

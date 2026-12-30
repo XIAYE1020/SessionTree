@@ -1,6 +1,6 @@
 {
   "name": "@session-tree/core",
-  "version": "0.2.0",
+  "version": "1.0.0",
   "description": "Core tree data model, atomic store, Markdown exporter, and context replay builder for SessionTree.",
   "license": "MIT",
   "type": "module",

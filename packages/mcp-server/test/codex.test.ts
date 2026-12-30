@@ -14,6 +14,7 @@ import {
   type QuestionNode,
 } from '@session-tree/core';
 import { createSessionTreeMcpServer } from '../src/server.js';
+import release from '../../../package.json' with { type: 'json' };
 import { SessionTreeService } from '../src/service.js';
 
 describe('Codex desktop and CLI', () => {
@@ -102,6 +103,7 @@ describe('Codex desktop and CLI', () => {
     await server.connect(a);
     await client.connect(b);
     try {
+      expect(client.getServerVersion()).toMatchObject({ name: 'session-tree', version: release.version });
       const tools = (await client.listTools()).tools;
       expect(tools).toHaveLength(9);
       expect(JSON.stringify(tools)).not.toMatch(/Antigravity|conversation:\/\/|user_information|spawnSession/);

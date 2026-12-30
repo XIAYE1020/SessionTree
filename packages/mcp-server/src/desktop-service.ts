@@ -40,7 +40,7 @@ export function desktopService(agent: Desktop, workspacePath: string, opts: Desk
       }
       return navigation;
     } catch {
-      return { status: 'failed', message: '对话已保存，但系统未能打开客户端。请启动客户端后点“打开对话”。' };
+      return { status: 'failed', message: '对话已保存，但系统未能打开客户端。请启动客户端后重新打开该对话。' };
     }
   }
 

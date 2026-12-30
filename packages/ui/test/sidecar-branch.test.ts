@@ -16,7 +16,7 @@ import {
   updateNode,
 } from '@session-tree/core';
 
-type Route = (body: Record<string, string>) => Promise<{
+type Route = (body: Record<string, unknown>) => Promise<{
   ok: boolean;
   nodeId?: string;
   newSessionId?: string;
@@ -96,6 +96,32 @@ describe('Sidecar branch actions', () => {
     });
     await store.save(doc);
     request = { workspacePath: store.workspacePath, parentNodeRef, question: 'Next question?' };
+  });
+
+  it('saves the complete shared editor and rejects stale edits and subtree deletions', async () => {
+    const before = (await store.load())!;
+    const original = before.nodes[parentNodeRef]!;
+    const target = { workspacePath: store.workspacePath, treeId: before.treeId, nodeRef: parentNodeRef };
+    const edit = routes.get('/api/update-node')!;
+    const remove = routes.get('/api/delete-node')!;
+    const input = {
+      ...target, updatedAt: original.updatedAt, title: 'Updated title', question: 'Revised question',
+      conclusionSummary: 'Result', appendNote: 'New experiment', status: 'resolved',
+    };
+    expect(await edit({ ...input, treeId: 'wrong-tree' })).toMatchObject({ ok: false });
+    expect(await edit(input)).toMatchObject({ ok: true });
+    const after = (await store.load())!;
+    expect(after.nodes[parentNodeRef]).toMatchObject({
+      title: 'Updated title', question: 'Revised question', status: 'resolved',
+      conclusionSummary: 'Result', notes: ['Important observation', 'New experiment'],
+    });
+    expect(await edit({ ...input, updatedAt: 'stale', title: 'Would overwrite' }))
+      .toMatchObject({ ok: false, error: expect.stringContaining('其他客户端') });
+    expect(await remove({ ...target, revision: before.revision })).toMatchObject({ ok: false });
+    expect(await remove({ ...target, revision: after.revision, treeId: 'wrong-tree' })).toMatchObject({ ok: false });
+    expect(await store.load()).toEqual(after);
+    expect(await remove({ ...target, revision: after.revision })).toMatchObject({ ok: true });
+    expect((await store.load())!.nodes[parentNodeRef]).toBeUndefined();
   });
 
   it('forks the selected parent and sends only the question even when another chat is open', async () => {

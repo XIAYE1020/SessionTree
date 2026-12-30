@@ -136,7 +136,7 @@ function resolveConvId(data: Record<string, unknown>): string {
 
 function computeUiBuildHash(): string {
   const parts: string[] = [];
-  for (const name of ['index.html', 'styles.css', 'app.js']) {
+  for (const name of ['index.html', 'shared.css', 'styles.css', 'icons.svg', 'app.js', 'tree.html', 'tree.css', 'tree.js']) {
     try {
       const s = statSync(join(__dirname, name));
       parts.push(`${name}:${Math.floor(s.mtimeMs)}:${s.size}`);
@@ -155,22 +155,21 @@ app.api('/api/web-switch-result', async (data) => {
   return { ok: true };
 });
 
-app.page('/', () => readFileSync(join(__dirname, 'index.html'), 'utf8'));
+// Local fragment references work even in a sandboxed host iframe.
+app.page('/', () => readFileSync(join(__dirname, 'index.html'), 'utf8')
+  .replace('<!-- tree-ui -->', () => readFileSync(join(__dirname, 'tree.html'), 'utf8'))
+  .replace('<!-- tree-icons -->', () =>
+    readFileSync(join(__dirname, 'icons.svg'), 'utf8').replaceAll('<symbol id="', '<symbol id="st-icon-')));
 
-app.api(
-  '/styles.css',
-  () => new Response(readFileSync(join(__dirname, 'styles.css'), 'utf8'), { contentType: 'text/css' }),
-  'GET',
-);
+for (const name of ['shared.css', 'tree.css', 'styles.css']) {
+  app.api('/' + name, () => new Response(readFileSync(join(__dirname, name), 'utf8'), { contentType: 'text/css' }), 'GET');
+}
 
-app.api(
-  '/app.js',
-  () =>
-    new Response(readFileSync(join(__dirname, 'app.js'), 'utf8'), {
-      contentType: 'application/javascript',
-    }),
-  'GET',
-);
+for (const name of ['app.js', 'tree.js']) {
+  app.api('/' + name, () => new Response(readFileSync(join(__dirname, name), 'utf8'), {
+    contentType: 'application/javascript',
+  }), 'GET');
+}
 
 /**
  * Primary live snapshot endpoint polled by the sidebar UI.
@@ -396,10 +395,13 @@ app.api('/api/update-node', async (data) => {
     const res = await service.updateNodeDetails({
       workspacePath,
       nodeRef,
+      expectedTreeId: asString(data.treeId) || undefined,
+      expectedUpdatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
       ...(validStatus ? { status: validStatus } : {}),
-      ...(typeof data.title === 'string' ? { title: data.title } : {}),
+      ...(typeof data.title === 'string' ? { title: data.title.trim() } : {}),
+      ...(typeof data.question === 'string' ? { question: data.question.trim() } : {}),
       ...(typeof data.conclusionSummary === 'string'
-        ? { conclusionSummary: data.conclusionSummary }
+        ? { conclusionSummary: data.conclusionSummary.trim() }
         : {}),
       ...(typeof data.appendNote === 'string' && data.appendNote.trim()
         ? { appendNotes: [data.appendNote.trim()] }
@@ -421,7 +423,10 @@ app.api('/api/delete-node', async (data) => {
       return { ok: false, error: '缺少 workspacePath 或 nodeRef 参数。' };
     }
 
-    const res = await service.deleteTreeNode({ workspacePath, nodeRef });
+    const res = await service.deleteTreeNode({
+      workspacePath, nodeRef, expectedTreeId: asString(data.treeId) || undefined,
+      expectedRevision: typeof data.revision === 'number' ? data.revision : undefined,
+    });
     return { ok: true, data: res.data };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -523,6 +528,7 @@ app.api('/api/branch-current', async (data) => {
       workspacePath,
       parentNodeRef,
       existingChildSessionId: conversationId,
+      expectedTreeId: asString(data.treeId) || undefined,
       title,
       question,
       contextSummary,

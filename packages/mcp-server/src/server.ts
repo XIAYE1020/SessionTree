@@ -1,6 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { isAbsolute } from 'node:path';
 import { z } from 'zod';
+import manifest from '../package.json' with { type: 'json' };
 import { AgentTypeSchema, NodeArtifactRefSchema, NodeStatusSchema } from '@session-tree/core';
 import { desktopService, type DesktopOptions } from './desktop-service.js';
 import type { SessionBinding } from '@session-tree/core';
@@ -36,7 +37,7 @@ export function createSessionTreeMcpServer(service: SessionTreeService, options:
     : z.string().describe(description);
   const server = new McpServer({
     name: 'session-tree',
-    version: '0.2.0',
+    version: manifest.version,
   });
 
   server.registerTool(

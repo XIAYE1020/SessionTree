@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -14,6 +14,7 @@ import {
 } from '@session-tree/adapter-antigravity';
 import { CodexDesktopAdapter } from '@session-tree/adapter-codex/desktop';
 import { createWebServer } from '../src/web/server.js';
+import release from '../../../package.json' with { type: 'json' };
 
 describe('SessionTree web', () => {
   let dir: string;
@@ -133,6 +134,19 @@ describe('SessionTree web', () => {
     await rm(dir, { recursive: true, force: true });
   });
 
+  it('serves both stylesheets and the shared icon sprite with the browser MIME types', async () => {
+    for (const [file, contentType] of [
+      ['shared.css', 'text/css'], ['styles.css', 'text/css'], ['icons.svg', 'image/svg+xml'],
+    ] as const) {
+      const source = await readFile(new URL('../../ui/web/' + file, import.meta.url), 'utf8');
+      await writeFile(join(dir, file), source);
+      const response = await fetch(new URL('/' + file, url));
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toContain(contentType);
+      expect(await response.text()).toBe(source);
+    }
+  });
+
   it('creates only one new conversation on concurrent POSTs and navigates using the saved binding', async () => {
     const data = input();
     const [a, b] = await Promise.all([post('branch', data), post('branch', data)]);
@@ -156,6 +170,10 @@ describe('SessionTree web', () => {
 
   it('sends the selected question and context to Codex without invoking the back skill', async () => {
     const result = await post('branch', input('codex'));
+    const first = (await readFile(join(dir, 'requests.jsonl'), 'utf8')).split('\n')[0]!;
+    expect(JSON.parse(first)).toMatchObject({
+      method: 'initialize', params: { clientInfo: { name: 'session_tree', version: release.version } },
+    });
     const prompt = await readFile(join(dir, 'prompt.txt'), 'utf8');
     expect(prompt).toContain('父问题材料');
     expect(prompt).toContain('子问题：分叉的新问题');

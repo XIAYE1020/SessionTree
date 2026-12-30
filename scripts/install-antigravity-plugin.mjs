@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { cp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -67,7 +67,8 @@ async function main() {
   // the active Antigravity MCP server / Sidecar process holds targetDir as its working directory.
   await cp(sourcePluginDir, targetDir, { recursive: true, force: true });
 
-  await seedPluginRuntimeCaches();
+  // An extracted release is an installer directory, never a research project.
+  if (!process.argv.includes('--no-workspace')) await seedPluginRuntimeCaches();
   await hotReloadRunningServices();
 
   console.log(`✓ Installed SessionTree plugin (with Sidecar UI) to: ${targetDir}`);

@@ -30,8 +30,8 @@ export async function switchDesktop(agent: Desktop, id: string): Promise<Navigat
     ], options)
     : process.platform === 'darwin' ? run('open', ['-a', 'Antigravity'], options) : null;
   const [status] = await Promise.all([requestPanelSwitch(id), bringForward?.catch(() => {})]);
-  if (status === 'accepted') return { status, message: 'Antigravity 面板已响应切换请求。' };
+  if (status === 'accepted') return { status, message: 'Antigravity 已收到打开对话的请求。' };
   return { status, message: status === 'pending'
-    ? '请在发起跳转后 45 秒内打开 Antigravity 的 SessionTree 面板，或稍后点“打开 Antigravity”。'
-    : '面板未确认切换。请在 Antigravity 打开 SessionTree 面板后重试。' };
+    ? '请在 45 秒内打开 Antigravity 的 SessionTree 面板，或稍后重新打开该对话。'
+    : '尚未确认对话是否已打开。请在 Antigravity 打开 SessionTree 面板后重试。' };
 }

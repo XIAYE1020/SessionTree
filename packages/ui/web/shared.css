@@ -1,0 +1,133 @@
+/* Shared controls and semantic colors for the standalone tree and the host panel. */
+:root {
+  color-scheme: light dark;
+  --st-font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+  --st-mono: "Cascadia Mono", Consolas, ui-monospace, monospace;
+  --st-bg: light-dark(#f4f6f6, #15191c);
+  --st-card: light-dark(#fff, #1d2226);
+  --st-fg: light-dark(#1e292f, #edf1f3);
+  --st-body: light-dark(#42515b, #c9d1d6);
+  --st-muted: light-dark(#606f78, #aab7c0);
+  --st-line: light-dark(#dfe5e6, #343e44);
+  --st-border: light-dark(#cfd8db, #49565e);
+  --st-logo: #116e59;
+  --st-primary: light-dark(#116e59, #75d5b6);
+  --st-primary-hi: light-dark(#0d5948, #99e5cd);
+  --st-on-primary: light-dark(#fff, #082f27);
+  --st-active: light-dark(#326eca, #84b5ff);
+  --st-resolved: light-dark(#0a815d, #6bd9b4);
+  --st-parked: light-dark(#99621a, #efbc6b);
+  --st-danger: light-dark(#b33438, #ff9895);
+  --st-subtle: color-mix(in srgb, var(--st-fg) 4%, var(--st-card));
+  --st-hover: color-mix(in srgb, var(--st-fg) 6%, var(--st-card));
+  --st-selected: color-mix(in srgb, var(--st-primary) 9%, var(--st-card));
+  --st-selected-line: color-mix(in srgb, var(--st-primary) 39%, var(--st-card));
+  --st-radius: 7px;
+  --st-control: 34px;
+  --st-icon: 17px;
+  --st-text: 13px;
+  --st-shadow: 0 10px 36px #071e241f, 0 2px 6px #071e2412;
+}
+
+* { box-sizing: border-box }
+[hidden], .hidden { display: none !important }
+body, h1, h2, h3, p, ul { margin: 0 }
+body { background: var(--st-bg); color: var(--st-fg); font: 14px/1.5 var(--st-font) }
+button, input, textarea, select { font: inherit; color: inherit }
+button, .btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: var(--st-control); padding: 5px 11px; border: 1px solid var(--st-border);
+  border-radius: var(--st-radius); background: var(--st-card); color: var(--st-body);
+  font-size: var(--st-text); line-height: 1.4; font-weight: 500; cursor: pointer;
+  transition: background-color .12s ease, border-color .12s ease;
+}
+button:enabled:hover { background: var(--st-hover); color: var(--st-fg) }
+button:disabled, [inert] { opacity: .55; cursor: default }
+button.plain, .icon-btn { background: transparent; border-color: transparent; padding: 4px 6px }
+.square, .icon-btn { width: var(--st-control); height: var(--st-control); flex: none; padding: 0 }
+button.primary { background: var(--st-primary); color: var(--st-on-primary); border-color: transparent; font-weight: 600 }
+button.primary:enabled:hover { background: var(--st-primary-hi); color: var(--st-on-primary) }
+button.danger, button[data-action="delete"]:enabled:hover { color: var(--st-danger) }
+button.danger:enabled:hover { background: color-mix(in srgb, var(--st-danger) 9%, var(--st-card)); color: var(--st-danger) }
+button.primary.danger, button.primary.danger:enabled:hover { background: #b33438; color: white }
+:focus-visible { outline: 2px solid var(--st-primary); outline-offset: -2px }
+:disabled { cursor: default }
+::placeholder { color: var(--st-muted); opacity: .9 }
+input[type="checkbox"] { margin: 0; accent-color: var(--st-primary) }
+textarea, input:not([type="checkbox"], [type="search"]), select, .search {
+  display: block; width: 100%; min-width: 0; padding: 8px 10px; font-weight: 400;
+  border: 1px solid var(--st-border); border-radius: var(--st-radius);
+  background: var(--st-card); color: var(--st-fg); outline: none;
+}
+textarea { resize: vertical; min-height: 60px; line-height: 1.6 }
+.search { display: flex; align-items: center; gap: 8px; padding: 0 10px; color: var(--st-muted) }
+.search input { background: transparent; color: var(--st-fg); border: 0; width: 100%; min-width: 0; padding: 8px 0; outline: none }
+:is(textarea, input:not([type="checkbox"], [type="search"]), select):focus, .search:focus-within {
+  border-color: var(--st-primary); box-shadow: 0 0 0 2px var(--st-selected);
+}
+
+svg { width: var(--st-icon); height: var(--st-icon); flex: none; stroke: currentColor; stroke-width: 1.8; fill: none; stroke-linecap: round; stroke-linejoin: round }
+[data-icon]:not(button), .mark, .status, .agent-mark { display: inline-flex; align-items: center; flex: none }
+.st-brand { background: var(--st-logo); color: white; border-radius: 28%; width: 32px; height: 32px }
+.st-brand svg { width: 100%; height: 100%; stroke-width: 2 }
+code, .node-code {
+  display: inline-block; flex: none; padding: 2px 6px; border-radius: 4px;
+  font: 600 12px/1.45 var(--st-mono); background: var(--st-subtle); color: var(--st-body);
+}
+:is(.selected, .is-selected, .actions, .insp-head) :is(code, .node-code) {
+  color: var(--st-primary-hi); background: color-mix(in srgb, var(--st-primary) 14%, var(--st-card));
+}
+.agent-mark {
+  justify-content: center; width: 24px; height: 24px; border-radius: 6px;
+  background: var(--st-card); color: var(--st-body); border: 1px solid var(--st-line);
+}
+.agent-mark svg { width: 16px; height: 16px }
+.status { font-size: var(--st-text); font-weight: 500; gap: 5px }
+.mark.active, .status.active, [data-state=active] svg { color: var(--st-active) }
+.mark.resolved, .status.resolved, [data-state=resolved] svg { color: var(--st-resolved) }
+.mark.parked, .status.parked, [data-state=parked] svg, [data-state=deleted] svg { color: var(--st-parked) }
+.filters { display: flex; align-items: center; flex-wrap: wrap; gap: 4px }
+.filters button { min-height: 28px; gap: 5px; background: transparent; border-color: transparent; padding: 4px 8px }
+.filters button span { font: 12px var(--st-mono); color: var(--st-muted) }
+.filters svg, .status svg, .segmented svg { width: 15px; height: 15px }
+.segmented { display: flex; gap: 3px; background: var(--st-subtle); padding: 3px; border-radius: calc(var(--st-radius) + 2px) }
+.segmented button { flex: 1; min-height: 28px; padding: 3px 9px; background: transparent; border-color: transparent; white-space: nowrap }
+.segmented button[aria-pressed=true] {
+  background: var(--st-card); box-shadow: 0 1px 3px #091b231a;
+  border-color: var(--st-line); color: var(--st-primary-hi); font-weight: 600;
+}
+.filters button[aria-pressed=true], .agent-picker button[aria-pressed=true] {
+  color: var(--st-primary-hi); background: var(--st-selected); font-weight: 600;
+}
+.filters button[aria-pressed=true] span { color: inherit }
+.agent-picker { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px }
+.agent-picker button { gap: 7px; min-width: 0; padding-inline: 5px; min-height: 38px }
+.agent-picker button[aria-pressed=true] { border-color: var(--st-selected-line) }
+.agent-picker button::after {
+  content: ""; width: 10px; height: 10px; border-radius: 50%; flex: none;
+  border: 1px solid var(--st-border); background: var(--st-card);
+}
+.agent-picker button[aria-pressed=true]::after { border-color: var(--st-primary); background: var(--st-primary); box-shadow: inset 0 0 0 2px var(--st-card) }
+.node-only { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--st-body); cursor: pointer }
+dialog {
+  background: var(--st-card); color: var(--st-fg); padding: 22px; width: min(468px, 94vw);
+  border: 1px solid var(--st-line); border-radius: 12px; box-shadow: var(--st-shadow);
+}
+dialog::backdrop { background: #0b1b244d }
+summary { cursor: pointer; color: var(--st-body); font-size: var(--st-text); font-weight: 600 }
+.history-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0; font-size: 12px }
+.history-row > span { display: inline-flex; align-items: center; gap: 5px; margin-right: auto; color: var(--st-muted); overflow-wrap: anywhere }
+.history-row button { padding: 4px 8px; min-height: 28px }
+.toast {
+  position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
+  width: max-content; max-width: 92vw; border-radius: var(--st-radius);
+  padding: 9px 14px; background: var(--st-fg); color: var(--st-card);
+  box-shadow: var(--st-shadow); font-size: var(--st-text); overflow-wrap: anywhere; z-index: 10;
+}
+@media (prefers-reduced-motion: reduce) {
+  button { transition: none }
+}
+@media (forced-colors: active) {
+  button[aria-pressed=true], .node.selected, .node-row.is-selected { border-color: Highlight }
+  .agent-picker button[aria-pressed=true]::after { background: Highlight; forced-color-adjust: none }
+}

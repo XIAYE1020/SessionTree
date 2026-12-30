@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createInterface } from 'node:readline';
+import manifest from '../package.json' with { type: 'json' };
 import {
   compressDiscussion,
   sessionOpenUri,
@@ -114,7 +115,7 @@ class DesktopThread {
   }
 
   private async initialize() {
-    await this.rpc('initialize', { clientInfo: { name: 'session_tree', title: 'SessionTree', version: '0.2.0' } });
+    await this.rpc('initialize', { clientInfo: { name: 'session_tree', title: 'SessionTree', version: manifest.version } });
     this.send({ method: 'initialized' });
   }
 

@@ -1,6 +1,6 @@
 {
   "name": "@session-tree/adapter-codex",
-  "version": "0.2.0",
+  "version": "1.0.0",
   "description": "Codex desktop and CLI navigation and lifecycle hooks for SessionTree.",
   "license": "MIT",
   "type": "module",
