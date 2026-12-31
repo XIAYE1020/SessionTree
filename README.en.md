@@ -8,17 +8,47 @@
 
 [Latest release](https://github.com/XIAYE1020/SessionTree/releases/latest) · [Changelog](./CHANGELOG.md) · [SHA-256 checksums](https://github.com/XIAYE1020/SessionTree/releases/latest/download/SHA256SUMS.txt)
 
-| What you want | Download | How to install |
+| Option | Download / Command | How to install |
 | --- | --- | --- |
-| Windows x64 tray and web app | [SessionTree-Setup-x64.exe](https://github.com/XIAYE1020/SessionTree/releases/latest/download/SessionTree-Setup-x64.exe) | Run the installer for your Windows account. It includes Node.js and needs no administrator access. Open SessionTree at the end of setup or use the desktop shortcut. |
-| Codex desktop and CLI | [SessionTree-Plugins.zip](https://github.com/XIAYE1020/SessionTree/releases/latest/download/SessionTree-Plugins.zip) | Extract the entire archive. On Windows, double-click `Install-Codex.cmd`, open a new chat, and enter `$session-tree:tree`. |
-| Antigravity panel and commands | [Same plugin archive](https://github.com/XIAYE1020/SessionTree/releases/latest/download/SessionTree-Plugins.zip) | Extract the archive. On Windows, double-click `Install-Antigravity.cmd` and open the SessionTree panel. Restart Antigravity if the panel is missing. |
+| Windows x64 unified setup (Recommended) | [SessionTree-Setup-x64.exe](https://github.com/XIAYE1020/SessionTree/releases/latest/download/SessionTree-Setup-x64.exe) | Run for your Windows account—no admin access or system Node.js required. Installs the tray, web app, private Node.js, and optional Antigravity / Codex plugins; upgrades stop the old tray automatically. |
+| macOS / Linux / terminal CLI | [session-tree-2.0.0.tgz](https://github.com/XIAYE1020/SessionTree/releases/download/v2.0.0/session-tree-2.0.0.tgz) | Requires Node.js 20+. Use the command below to launch without extracting the archive. |
+| Offline plugin archive | [SessionTree-Plugins.zip](https://github.com/XIAYE1020/SessionTree/releases/latest/download/SessionTree-Plugins.zip) | Extract the entire archive. On Windows, double-click `Install-Codex.cmd` or `Install-Antigravity.cmd`, or run the commands below. |
 
 The Windows installer is unsigned. Run `Get-FileHash .\SessionTree-Setup-x64.exe` in PowerShell from the download folder and compare the result with `SHA256SUMS.txt` from the same release.
 
-**Just browsing or editing a tree?** The Windows tray app is enough. Choose a project and click **新建根问题** (New root question). To start a conversation, [connect the agent you want to use](#using-the-web-app). Closing your browser leaves the service running. Quit from the tray menu. Launch at sign-in is off by default.
+**First time opening the web app?** Launch straight into an interactive **Demo Tree** with a 3-step onboarding bar—no client setup or path pasting required first:
+- Click **选择本地文件夹** (Choose local folder) to open the native OS folder dialog (Windows / macOS / Linux);
+- Or create a **Default Research Notebook** directly from a topic title (`%LOCALAPPDATA%\SessionTree\notebooks` on Windows, `~/.session-tree/notebooks` on macOS / Linux);
+- Click **客户端体检** (Client Doctor) in the top bar anytime to inspect Antigravity and Codex status and install or repair plugins in one click (automatically binding the bundled `node.exe` on Windows when system Node.js 20+ is absent).
 
-**Using a plugin?** Install its host application and [Node.js 20 or later](https://nodejs.org/). The tray uses a private copy of Node.js. The archive includes prebuilt plugins and a web server, so you can skip pnpm. On macOS, Linux, or Windows, run the commands you need from the extracted directory.
+**Cross-platform launch** (Node.js 20+)
+
+The same name on the npm registry belongs to a different project. Run the GitHub release directly, or download and verify the archive and run `npx ./session-tree-2.0.0.tgz` in the download directory.
+
+```bash
+npx https://github.com/XIAYE1020/SessionTree/releases/download/v2.0.0/session-tree-2.0.0.tgz
+```
+
+For regular use, install the CLI globally and use the shorter `session-tree` command.
+
+```bash
+npm install --global https://github.com/XIAYE1020/SessionTree/releases/download/v2.0.0/session-tree-2.0.0.tgz
+session-tree
+
+# Target a custom port or workspace (use --no-open to skip opening a browser)
+session-tree --port=3721 --workspace="/path/to/project"
+
+# Auto-detect and configure Antigravity / Codex plugins (or pass antigravity / codex / --all)
+session-tree setup
+
+# Check Node runtime, live Antigravity status, and Codex CLI/auth/plugin health
+session-tree doctor
+
+# Stop the background local web server
+session-tree stop
+```
+
+If using the offline archive [SessionTree-Plugins.zip](https://github.com/XIAYE1020/SessionTree/releases/latest/download/SessionTree-Plugins.zip), run from the extracted folder:
 
 ```bash
 # One plugin for Codex desktop and CLI
@@ -27,13 +57,11 @@ node scripts/install-codex-plugin.mjs
 # Antigravity
 node scripts/install-antigravity-plugin.mjs --no-workspace
 
-# Optional foreground web server. Supply an absolute project path.
+# Optional foreground web server (Ctrl+C to stop)
 node dist/web/server.mjs --workspace="/path/to/project"
 ```
 
-For the foreground server, open [127.0.0.1:3721](http://127.0.0.1:3721/) and stop it with `Ctrl+C`. Codex needs a CLI with plugin support. You can install either plugin independently.
-
-**Updating** — Quit the tray before running a new installer. Codex registers the extracted `plugins/` folder as a local marketplace. Keep the directory, extract updates to the same location, and rerun the installers for the plugins you use. If you installed from source, update and [rebuild the original checkout](#build-from-source). Existing projects need no manual migration.
+**Updating** — On Windows, run the new `SessionTree-Setup-x64.exe` to stop the old tray and any remaining background daemon before updating. For the CLI, repeat the launch or install command with the tarball URL from the [latest release](https://github.com/XIAYE1020/SessionTree/releases/latest). Starting the updated CLI upgrades an older daemon on its existing port. Append `setup` to the launch command to refresh plugins. Offline ZIP users should extract over the same folder and rerun the installer script. Existing `schemaVersion: 1` trees need no manual migration.
 
 ## How the tree is shared
 
@@ -41,8 +69,11 @@ Suppose you're investigating an unstable experiment. Branch “What happens with
 
 Each node has at most one current conversation. Previous conversations remain in its history. Open the same project folder in each client to share the questions, context, notes, and conclusions in `.session-tree/tree.json`. Every update regenerates the browsable `.session-tree/TREE.md`.
 
-## Features in v1.0.0
+## Features in v2.0.0
 
+- **Zero-friction onboarding & unified setup.** `SessionTree-Setup-x64.exe` installs the tray, web app, private Node.js runtime, and optional Antigravity/Codex plugins in one step (auto-stopping the previous tray on upgrade). `npx` brings the same one-command web launch and plugin setup to macOS and Linux. First-time web launches show an interactive Demo Tree, native OS folder picker, and directory-free Research Notebooks.
+- **Visual Client Doctor.** Inspect live Antigravity status, Codex CLI/login/marketplace health, and Node.js bindings in the web app (`客户端体检`), with one-click installation, persistent marketplace migration, and automatic bundled `node.exe` binding on Windows.
+- **Commandless workflow & panel-to-web deep link.** Marking a node resolved or parked opens an inline conclusion card with zero-token draft extraction and cross-agent title prefix sync (`✅` / `⏸️`). Click **网页导图** in the Antigravity panel to open and focus the node in the full web mind map. Both hosts also respond to natural-language triggers alongside `/subq`, `/back`, `/tree`, and `$session-tree:*`.
 - **Standalone web app.** Switch projects, browse a list or mind map, and branch from any node. SessionTree sends the new question and requests a switch to the new conversation.
 - **Native forks.** The web app, panel, and chat commands use the selected parent's current conversation. With the same agent, the child inherits its history and receives just the new question. Switching agents creates a conversation from a summary.
 - **Antigravity panel.** A vertical bar marks the host's current conversation. A separate highlight marks your selection. You can bind an existing chat, attach it as a child, or preview a linked file.
@@ -63,7 +94,7 @@ Open **SessionTree** from the desktop or Start menu. Choose a project the first 
 - The top of the menu shows the actual address. The tray tries `127.0.0.1:3721` and falls back to an available port. Choose **复制网页地址** (Copy address) to use a different browser.
 - **退出 SessionTree** (Quit) waits for active requests and first Codex turns to finish. It preserves your sign-in preference. Unsent drafts live only in their browser tab.
 
-Quit the tray before an update. See [startup and tray behavior](docs/startup.md) for implementation details in Chinese.
+Run the new `SessionTree-Setup-x64.exe` to update. Setup closes the previous tray automatically. See [startup and tray behavior](docs/startup.md) for implementation details in Chinese.
 
 ### Using the web app
 
@@ -170,10 +201,10 @@ pnpm run build
 | Command | Purpose |
 | --- | --- |
 | `pnpm run web` | Start a foreground server at [127.0.0.1:3721](http://127.0.0.1:3721/). Stop with `Ctrl+C`. |
-| `pnpm run install:tray` | Install desktop and Start menu shortcuts for this Windows user. Exit the tray before updating. |
+| `pnpm run install:tray` | Install desktop and Start menu shortcuts from source for this Windows user. See [source installation](docs/startup.md) for manual updates. |
 | `pnpm run install:codex` | Install the plugin with a CLI supporting `codex plugin marketplace add` and `codex plugin add`. |
 | `pnpm run install:agy` | Copy the plugin to `~/.gemini/config/plugins/session-tree` and request a refresh of running services. |
-| `pnpm run package:release` | Build the installer, plugin ZIP, and checksums in `dist/release/` on Windows x64. Requires a signed official x64 Node.js binary and network access to fetch the matching checksum and license. |
+| `pnpm run package:release` | Build the installer, plugin ZIP, CLI tarball and checksums in `dist/release/` on Windows x64. Requires npm, a signed official x64 Node.js binary and network access to fetch the matching checksum and license. |
 
 For manual installation on Windows, copy the built `plugins/antigravity` directory to `%USERPROFILE%\.gemini\config\plugins\session-tree`. Open `customization://session-tree` in Antigravity to check its status.
 
@@ -231,6 +262,7 @@ Follow the [agent adapter guide](docs/agent-adapters.md) (Chinese) to implement 
 - [x] **v0.1** — Tree storage, MCP, three chat commands, automatic conclusion sync, Markdown export, and Antigravity installation.
 - [x] **v0.2** — Interactive Antigravity panel, navigation, highlighting, and recovery after conversation deletion.
 - [x] **[v1.0.0](./CHANGELOG.md#100---2026-12-30)** — Codex desktop and CLI, the shared list and mind map, branching across agents, and a Windows tray that restores your last view.
+- [x] **[v2.0.0](./CHANGELOG.md#200---2026-12-31)** — Unified Windows installer/upgrader, cross-platform `npx` CLI, native folder picker & default notebooks, visual Client Doctor, inline conclusion drafts, and panel-to-web deep link.
 - [ ] Add adapters for Claude Code, Gemini CLI, Cursor, and other agents.
 
 ## License

@@ -3,6 +3,11 @@ import { cp, mkdir, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  renderAntigravityHooksJson,
+  renderAntigravityMcpJson,
+  resolveInstallerNodePath,
+} from './codex-mcp-config.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(__dirname, '..');
@@ -66,6 +71,10 @@ async function main() {
   // Copy in-place with force:true instead of removing targetDir root, because on Windows
   // the active Antigravity MCP server / Sidecar process holds targetDir as its working directory.
   await cp(sourcePluginDir, targetDir, { recursive: true, force: true });
+
+  const nodeCommand = resolveInstallerNodePath();
+  await writeFile(join(targetDir, 'mcp_config.json'), renderAntigravityMcpJson(nodeCommand), 'utf8');
+  await writeFile(join(targetDir, 'hooks.json'), renderAntigravityHooksJson(nodeCommand), 'utf8');
 
   // An extracted release is an installer directory, never a research project.
   if (!process.argv.includes('--no-workspace')) await seedPluginRuntimeCaches();

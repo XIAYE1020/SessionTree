@@ -14,6 +14,17 @@ import {
 } from '@session-tree/adapter-antigravity';
 import { CodexDesktopAdapter } from '@session-tree/adapter-codex/desktop';
 import { createWebServer } from '../src/web/server.js';
+import {
+  readWebRuntimeRecord,
+  removeWebRuntimeRecord,
+  resolveBundledAppDir,
+  writeWebRuntimeRecord,
+} from '../src/web/app-data.js';
+import {
+  buildWebFocusUrl,
+  ensureAndOpenWebApp,
+  openExternalWebUrl,
+} from '../src/web/web-launcher.js';
 import release from '../../../package.json' with { type: 'json' };
 
 describe('SessionTree web', () => {
@@ -29,6 +40,7 @@ describe('SessionTree web', () => {
   const create = vi.fn(async (body: any) =>
     Response.json({ conversation: { id: 'agy-selected', metadata: { projectId: body.projectId } } }));
   const fork = vi.fn(async (_body: unknown) => Response.json({ newCascadeId: 'agy-fork' }));
+  const updateConv = vi.fn(async (_body: any) => Response.json({ conversation: { id: 'agy-selected' } }));
   const headers = { 'Content-Type': 'application/json', 'X-Session-Tree': 'web' };
   async function post(route: string, args = {}) {
     const result = await fetch(url + route, {
@@ -55,12 +67,14 @@ describe('SessionTree web', () => {
     navigate.mockClear();
     create.mockClear();
     fork.mockClear();
+    updateConv.mockClear();
     activity.mockClear();
     dir = await realpath(await mkdtemp(join(tmpdir(), 'st-web-')));
     const agy = new AntigravityAdapter({
       lsAddress: 'localhost:3333', csrfToken: 'test', fetchImpl: async (input, init) => {
         if (String(input).endsWith('/CreateConversation')) return create(JSON.parse(String(init?.body)));
         if (String(input).endsWith('/ForkConversation')) return fork(JSON.parse(String(init?.body)));
+        if (String(input).endsWith('/UpdateConversation')) return updateConv(JSON.parse(String(init?.body)));
         if (String(input).endsWith('/GetCascadeTrajectory')) return Response.json({ trajectory: { steps: [
           { userInput: { userResponse: '当前用户问题' } },
           { toolCall: { result: '无关材料' } },
@@ -442,5 +456,190 @@ describe('SessionTree web', () => {
     await acknowledgePanelSwitch(job!.key, true, dir);
     expect(await result).toBe('accepted');
     await expect(requestPanelSwitch('../other', dir)).rejects.toThrow();
+  });
+
+  it('pre-extracts 0-token conclusion drafts from active Antigravity/Codex sessions and syncs Antigravity title prefixes on edit', async () => {
+    // 1. Unbound node returns empty draft smoothly without error
+    expect(await post('summarize', parent)).toEqual({
+      summary: '',
+      agent: null,
+      hasSession: false,
+    });
+    // Missing X-Session-Tree header is rejected with 403
+    const forbidden = await fetch(url + 'summarize', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project, ...parent }),
+    });
+    expect(forbidden.status).toBe(403);
+
+    // 2. Antigravity-bound node extracts original compressDiscussion draft & syncs ✅ / ⏸️ title prefix on edit
+    await bindParent('antigravity', 'agy-live-1');
+    const agySummary = await post('summarize', parent);
+    expect(agySummary).toEqual({
+      summary: '需求：当前用户问题\n进展：当前进展 agy-live-1',
+      agent: 'antigravity',
+      hasSession: true,
+    });
+
+    const doc1 = (await post('tree')).tree;
+    updateConv.mockClear();
+    await post('edit', {
+      ...parent,
+      title: '选中的主线',
+      question: '父问题材料',
+      status: 'resolved',
+      conclusion: agySummary.summary,
+      updatedAt: doc1.nodes[parent.nodeId].updatedAt,
+    });
+    expect(updateConv).toHaveBeenCalledExactlyOnceWith({
+      conversationId: 'agy-live-1',
+      annotations: { title: '✅ [1] 选中的主线' },
+    });
+
+    const doc2 = (await post('tree')).tree;
+    updateConv.mockClear();
+    await post('edit', {
+      ...parent,
+      title: '选中的主线',
+      question: '父问题材料',
+      status: 'parked',
+      conclusion: '暂缓推进',
+      updatedAt: doc2.nodes[parent.nodeId].updatedAt,
+    });
+    expect(updateConv).toHaveBeenCalledExactlyOnceWith({
+      conversationId: 'agy-live-1',
+      annotations: { title: '⏸️ [1] 选中的主线' },
+    });
+
+    // 3. Codex-bound node extracts 0-token draft from Codex thread turns
+    await bindParent('codex', 'codex-live-1');
+    const codexSummary = await post('summarize', parent);
+    expect(codexSummary).toEqual({
+      summary: '需求：当前用户问题\n进展：当前进展 codex-live-1',
+      agent: 'codex',
+      hasSession: true,
+    });
+  });
+
+  it('discovers or auto-launches the local web service via web-runtime.json and builds a workspace+node deep link', async () => {
+    const appDataDir = join(dir, 'appdata');
+    const addr = server.address();
+    if (!addr || typeof addr !== 'object') throw new Error('no address');
+    const livePort = addr.port;
+
+    // 1. web-runtime.json respects expectedPid on cleanup so an old exit cannot delete a newer instance
+    await writeWebRuntimeRecord(appDataDir, {
+      port: livePort,
+      pid: 22222,
+      startedAt: '2026-12-30T10:00:00.000Z',
+    });
+    await removeWebRuntimeRecord(appDataDir, 11111);
+    expect((await readWebRuntimeRecord(appDataDir))?.port).toBe(livePort);
+
+    // 2. When web-runtime.json points to the running server, reuses it without spawning and registers workspace
+    const extraWorkspace = join(dir, 'extra-ws');
+    await mkdir(extraWorkspace);
+    const openedUrls: string[] = [];
+    const spawnBg = vi.fn();
+    const res1 = await ensureAndOpenWebApp({
+      appDataDir,
+      workspacePath: extraWorkspace,
+      treeId: parent.treeId,
+      nodeId: parent.nodeId,
+      probeDefaultPort: false,
+      spawnBackground: spawnBg,
+      openBrowser: async (targetUrl) => {
+        openedUrls.push(targetUrl);
+      },
+    });
+    expect(res1.launched).toBe(false);
+    expect(res1.port).toBe(livePort);
+    expect(spawnBg).not.toHaveBeenCalled();
+    expect(openedUrls).toEqual([
+      buildWebFocusUrl(livePort, {
+        workspacePath: extraWorkspace,
+        treeId: parent.treeId,
+        nodeId: parent.nodeId,
+      }),
+    ]);
+    expect((await post('projects')).projects.some((p: any) => p.path === extraWorkspace)).toBe(true);
+
+    // 3. When web-runtime.json is stale/missing on Windows with bundled tray, spawns SessionTree.exe --background
+    await removeWebRuntimeRecord(appDataDir, 22222);
+    const bundledApp = resolveBundledAppDir(appDataDir);
+    await mkdir(bundledApp, { recursive: true });
+    await writeFile(join(bundledApp, 'SessionTree.exe'), 'stub');
+    await writeFile(join(bundledApp, 'server.mjs'), '// stub');
+
+    const res2 = await ensureAndOpenWebApp({
+      appDataDir,
+      platform: 'win32',
+      workspacePath: dir,
+      treeId: parent.treeId,
+      nodeId: parent.nodeId,
+      probeDefaultPort: false,
+      pollIntervalMs: 25,
+      startupTimeoutMs: 2000,
+      spawnBackground: async (req) => {
+        spawnBg(req);
+        await writeWebRuntimeRecord(appDataDir, {
+          port: livePort,
+          pid: 33333,
+          startedAt: new Date().toISOString(),
+        });
+      },
+      openBrowser: async (targetUrl) => {
+        openedUrls.push(targetUrl);
+      },
+    });
+    expect(res2.launched).toBe(true);
+    expect(spawnBg).toHaveBeenCalledExactlyOnceWith({
+      file: join(bundledApp, 'SessionTree.exe'),
+      args: ['--background'],
+      cwd: bundledApp,
+      kind: 'tray',
+    });
+
+    // 4. Non-Windows / no tray falls back to Node runtime + server.mjs --daemon, and openExternalWebUrl blocks non-loopback URLs
+    await removeWebRuntimeRecord(appDataDir, 33333);
+    spawnBg.mockClear();
+    const res3 = await ensureAndOpenWebApp({
+      appDataDir,
+      platform: 'darwin',
+      probeDefaultPort: false,
+      pollIntervalMs: 25,
+      startupTimeoutMs: 2000,
+      resolveRuntime: async () => ({
+        available: true,
+        executablePath: process.execPath,
+        source: 'system',
+        version: '22.14.0',
+        major: 22,
+        systemNode: { found: true, path: process.execPath, version: '22.14.0', major: 22, supported: true },
+        bundledNode: { supportedPlatform: false, expectedPath: null, exists: false, version: null, major: null, supported: false },
+        detail: 'ok',
+      }),
+      spawnBackground: async (req) => {
+        spawnBg(req);
+        await writeWebRuntimeRecord(appDataDir, {
+          port: livePort,
+          pid: 44444,
+          startedAt: new Date().toISOString(),
+        });
+      },
+      openBrowser: async () => {},
+    });
+    expect(res3.launched).toBe(true);
+    expect(spawnBg).toHaveBeenCalledExactlyOnceWith({
+      file: process.execPath,
+      args: [join(bundledApp, 'server.mjs'), '--daemon'],
+      cwd: bundledApp,
+      kind: 'node',
+    });
+
+    await expect(
+      openExternalWebUrl('https://evil.example.com/', { execFileImpl: vi.fn() }),
+    ).rejects.toThrow(/127\.0\.0\.1/);
   });
 });

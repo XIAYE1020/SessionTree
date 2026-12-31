@@ -15,3 +15,6 @@ plugins/antigravity/sidecars/tree_panel/tree.js
 plugins/codex/.mcp.json
 .session-tree/
 .session-tree-test-tmp/
+packages/cli/dist/
+packages/cli/LICENSE
+packages/cli/THIRD-PARTY-NOTICES.txt

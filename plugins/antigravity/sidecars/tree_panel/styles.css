@@ -25,6 +25,7 @@ button { padding: 4px 8px; gap: 5px }
 #workspace b { min-width: 0 }
 #workspace:hover { background: var(--st-hover) }
 #sync { font-size: 0; gap: 0; padding: 2px }
+#open-web { flex: none; padding: 4px 7px; font-size: 12px; gap: 4px; border-color: var(--st-line) }
 #new { flex: none; padding: 4px 7px }
 @media (prefers-reduced-motion: no-preference) {
   #refresh.spinning svg { animation: spin 1s linear infinite }
@@ -77,8 +78,8 @@ li { padding-top: 2px }
   flex: 0 0 53%; min-height: 315px; flex-direction: column;
   border-top: 1px solid var(--st-border);
 }
-.inspector:has(#compose[hidden]) { flex: 0 1 auto; min-height: 0; max-height: 44% }
-.inspector:has(#compose[hidden]) #detail { flex: 0 1 auto }
+.inspector:has(#compose[hidden]):has(#conclude[hidden]) { flex: 0 1 auto; min-height: 0; max-height: 44% }
+.inspector:has(#compose[hidden]):has(#conclude[hidden]) #detail { flex: 0 1 auto }
 #detail { overflow: auto; min-height: 85px; padding: 0 var(--gutter) 12px }
 .actions { position: sticky; top: 0; z-index: 1; background: var(--st-card); gap: 2px; padding: 6px 0; margin-bottom: 0 }
 .actions .square { width: 26px; height: 26px }
@@ -87,12 +88,16 @@ button.parent { margin-bottom: 4px }
 h2 { font-size: 15px }
 #detail section, #detail details { margin-top: 10px; padding-top: 9px }
 #detail p, #fields p { margin-block: 5px; line-height: 1.6 }
+.status-actions { margin-top: 8px; gap: 5px }
+.status-btn { min-height: 26px; padding: 3px 8px; font-size: 12px; gap: 4px }
 .links { margin-top: 9px; gap: 5px }
 .links button { padding: 4px 7px; overflow-wrap: anywhere }
 .links [data-open] svg:last-child { display: none }
-#compose { flex: none; max-height: calc(100% - 90px); padding: 8px var(--gutter) 10px; border: 0; border-top: 1px solid var(--st-line); scrollbar-width: thin }
-#compose label[for=draft] { font-size: 13px }
-#draft { margin: 7px 0; padding: 6px 8px; height: 60px }
+#compose, #conclude { flex: none; max-height: calc(100% - 90px); padding: 8px var(--gutter) 10px; border: 0; border-top: 1px solid var(--st-line); scrollbar-width: thin }
+#compose label[for=draft], #conclude label[for=conclude-draft] { font-size: 13px }
+#draft, #conclude-draft { margin: 7px 0; padding: 6px 8px; height: 60px }
+.conclude-hint { margin-top: 5px; font-size: 11px }
+#conclude-save, #conclude-skip { min-height: 30px; font-size: 12px }
 #agents { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px }
 #agents button { min-height: 30px; gap: 5px; font-size: 12px }
 #launch { min-height: 32px; font-size: 13px; margin: 8px 0 5px }
@@ -104,8 +109,8 @@ dialog { padding: 14px; width: min(94vw, 430px); scrollbar-width: thin }
 .buttons { margin-top: 12px }
 @media (max-width: 365px) {
   :root { --gutter: 8px }
-  .new-label, .filters svg { display: none }
-  #new { width: var(--st-control); padding: 0 }
+  .new-label, .web-map-label, .filters svg { display: none }
+  #new, #open-web { width: var(--st-control); padding: 0 }
   .filters button { padding-inline: 4px; gap: 3px }
   .node-main { gap: 4px }
   .fold { width: 17px }
@@ -123,7 +128,7 @@ dialog { padding: 14px; width: min(94vw, 430px); scrollbar-width: thin }
 }
 @media (max-height: 680px) {
   .inspector { min-height: 295px }
-  #compose { padding-block: 6px }
-  #draft { height: 46px; min-height: 46px; margin-block: 5px }
+  #compose, #conclude { padding-block: 6px }
+  #draft, #conclude-draft { height: 46px; min-height: 46px; margin-block: 5px }
   #launch { margin-top: 5px }
 }

@@ -2,6 +2,35 @@
 
 All notable changes to **SessionTree** will be documented in this file.
 
+## [2.0.0] - 2026-12-31
+
+Zero-friction onboarding across **Windows**, **macOS**, and **Linux** for **Antigravity**, **Codex**, and the standalone web app. Existing `schemaVersion: 1` trees remain 100% compatible with zero migration.
+
+### Added
+- **Unified Windows x64 Setup & Auto-Upgrade (`SessionTree-Setup-x64.exe`)**: Bundles the tray app, standalone web app, private Node.js runtime, and both agent plugins into one installer. Automatically stops a running older tray (`Local\SessionTree.<SID>.Stop`) and cleans up any residual `--daemon` process via `web-runtime.json` before upgrading. Provides opt-in checkboxes (auto-checked when detected) to configure Antigravity and Codex plugins bound to system Node >= 20 or the bundled `node.exe`.
+- **Cross-platform CLI**. Run the [GitHub release tarball](https://github.com/XIAYE1020/SessionTree/releases/download/v2.0.0/session-tree-2.0.0.tgz) with `npx` or install it globally with npm. The CLI bundles the web app and both plugins with no runtime dependencies. After global installation, use these commands.
+  - `session-tree` starts or reuses the local server and opens the browser. Options include `--port`, `--workspace`, `--no-open`, `--foreground`, and `--isolated`.
+  - `session-tree setup` configures detected Antigravity and Codex plugins. Use `setup antigravity`, `setup codex`, or `setup --all` to choose targets.
+  - `session-tree doctor` checks Node.js, Antigravity connectivity, and Codex CLI, login, and marketplace status.
+  - `session-tree stop` stops the background service.
+- **Zero-Path Project Picker & Default Research Notebooks (M1)**:
+  - Cross-platform native folder picker (`POST /api/projects/pick-folder` via PowerShell dialog on Windows, `osascript` on macOS, `zenity`/`kdialog` on Linux with graceful fallback).
+  - Directory-free **Default Research Notebook** space (`%LOCALAPPDATA%\SessionTree\notebooks` / `~/.session-tree/notebooks`) initialized directly from a topic title.
+  - Isolated 30-second interactive **Demo Tree** (`POST /api/demo`) and 3-step onboarding bar on first launch.
+- **Visual Client Doctor & One-Click Repair Center (M2)**:
+  - Live `POST /api/agents/doctor` & `POST /api/agents/setup` routes and web header status pill.
+  - Persistent managed plugin staging under `<appDataDir>/plugins` so Codex local marketplaces never break when temporary download folders are deleted.
+  - Automatic fallback to bundled `node.exe` on Windows when system Node.js 20+ is absent, with proper quoting for Windows `cmd /c` (Antigravity) and PowerShell `&` pipeline invocation (Codex).
+- **Commandless Daily Workflow & Panel-to-Web Deep Link (M3)**:
+  - Inline conclusion prompt when switching a node to `resolved` or `parked`, with zero-token draft extraction via `adapter.summarizeSession` and cross-agent session title prefix synchronization (`✅` / `⏸️`).
+  - **Web Map** button (`🌐 网页导图`) in the Antigravity panel that discovers or silently starts the local web server (`web-runtime.json`) and focuses the active project and node.
+  - Enhanced natural-language triggers in Antigravity and Codex skills while keeping `/subq`, `/back`, `/tree`, and `$session-tree:*` 100% compatible.
+
+### Fixed
+- Workspace links can select registered projects. Opening an unfamiliar path requires confirmation in the project picker, which also lets users revisit the sample project.
+- Windows Setup can replace the private Node.js runtime while a client MCP process is using it. The tray restores its port record if a temporary server removes it.
+- The npm CLI stores the background service outside the npm cache and restarts older daemons on their original port. The package includes third-party notices and checks its contents before packing.
+
 ## [1.0.0] - 2026-12-30
 
 SessionTree now shares one project tree across Codex desktop and CLI, the Antigravity panel, and the standalone web app. Existing trees keep `schemaVersion: 1` and need no manual migration.

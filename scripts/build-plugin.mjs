@@ -1,9 +1,10 @@
-import { build } from 'esbuild';
+import { build as bundle } from 'esbuild';
 import { execFileSync } from 'node:child_process';
 import { cp, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { configureCodexMcp } from './codex-mcp-config.mjs';
+import { writeBundleNotices } from './bundle-notices.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(__dirname, '..');
@@ -17,6 +18,11 @@ const esmBanner =
 
 async function main() {
   const { version } = JSON.parse(await readFile(resolve(rootDir, 'package.json'), 'utf8'));
+  const bundles = [];
+  async function build(options) {
+    const result = await bundle({ ...options, absWorkingDir: rootDir, metafile: true });
+    bundles.push(result.metafile);
+  }
   const codexDist = resolve(rootDir, 'plugins/codex/dist');
   for (const [host, mcp, outdir] of [
     ['antigravity', 'index', distDir],
@@ -72,19 +78,55 @@ async function main() {
   await cp(resolve(rootDir, 'skills'), pluginSkillsDir, { recursive: true });
   configureCodexMcp(dirname(codexDist), dirname(codexDist));
   // The packaged installer must find Store and npm installations just like the web app.
-  await build({
+  await bundle({
     entryPoints: [resolve(rootDir, 'packages/adapters/codex/src/cli.ts')],
     outfile: resolve(rootDir, 'dist/windows-codex-cli.mjs'),
     platform: 'node', format: 'esm', target: 'node20', bundle: true,
   });
 
   const web = resolve(rootDir, 'dist/web');
+  await rm(web, { recursive: true, force: true });
   await build({
     entryPoints: [resolve(rootDir, 'packages/mcp-server/src/web/main.ts')],
     outfile: resolve(web, 'server.mjs'), platform: 'node', format: 'esm',
     target: 'node20', bundle: true, banner: { js: esmBanner },
   });
   await cp(webSource, web, { recursive: true });
+  // Bundle clean plugin templates alongside the web app so one-click web setup works standalone.
+  const webPlugins = resolve(web, 'plugins');
+  await cp(resolve(rootDir, 'plugins/.agents'), resolve(webPlugins, '.agents'), { recursive: true });
+  await cp(pluginDir, resolve(webPlugins, 'antigravity'), { recursive: true });
+  await cp(dirname(codexDist), resolve(webPlugins, 'codex'), { recursive: true });
+  await rm(resolve(webPlugins, 'codex/.mcp.json'), { force: true });
+
+  // Bundle agent-doctor helper for the Windows installer / tray setup script.
+  await bundle({
+    entryPoints: [resolve(rootDir, 'packages/mcp-server/src/web/agent-doctor.ts')],
+    outfile: resolve(rootDir, 'dist/agent-doctor.mjs'),
+    platform: 'node',
+    format: 'esm',
+    target: 'node20',
+    bundle: true,
+    banner: { js: esmBanner },
+  });
+
+  // Stage cross-platform npx CLI package (zero runtime dependencies, no Windows .exe).
+  const cliRoot = resolve(rootDir, 'packages/cli');
+  const cliDist = resolve(cliRoot, 'dist');
+  await rm(cliDist, { recursive: true, force: true });
+  await build({
+    entryPoints: [resolve(rootDir, 'packages/mcp-server/src/web/cli.ts')],
+    outfile: resolve(cliDist, 'cli.mjs'),
+    platform: 'node',
+    format: 'esm',
+    target: 'node20',
+    bundle: true,
+    banner: { js: esmBanner },
+  });
+  await cp(web, resolve(cliDist, 'web'), { recursive: true });
+  await cp(resolve(rootDir, 'LICENSE'), resolve(cliRoot, 'LICENSE'), { force: true });
+  await writeBundleNotices(rootDir, bundles, resolve(cliRoot, 'THIRD-PARTY-NOTICES.txt'));
+  console.log(`✓ Built cross-platform CLI package at:`, cliRoot);
   console.log(`✓ Built SessionTree v${version} web at:`, web);
   if (process.platform === 'win32') {
     const compiler = resolve(process.env.SystemRoot, 'Microsoft.NET/Framework/v4.0.30319/csc.exe');

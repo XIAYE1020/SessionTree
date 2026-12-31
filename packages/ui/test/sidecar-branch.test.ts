@@ -311,4 +311,58 @@ describe('Sidecar branch actions', () => {
     const childId = doc.nodes[parentNodeRef]!.childIds[0]!;
     expect(doc.nodes[childId]!.sessions[0]!.sessionId).toBe('unrelated-chat');
   });
+
+  it('pre-extracts 0-token summaries via /api/summarize-node and degrades gracefully for unbound nodes', async () => {
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      const method = url.split('/').pop()!;
+      const body = JSON.parse(String(init.body));
+      calls.push({ method, body });
+      if (method === 'GetCascadeTrajectory') {
+        return Response.json({
+          trajectory: {
+            steps: [
+              { userInput: { userResponse: '侧栏问题验证' } },
+              { plannerResponse: { response: '已验证稀疏注意力在 Top-8% 下精度无损。' } },
+            ],
+          },
+        });
+      }
+      return Response.json({ id: body.conversationId });
+    });
+
+    const before = (await store.load())!;
+    const summarize = routes.get('/api/summarize-node')!;
+    const activeRes = await summarize({
+      workspacePath: store.workspacePath,
+      treeId: before.treeId,
+      nodeRef: parentNodeRef,
+    });
+    expect(activeRes).toEqual({
+      ok: true,
+      summary: '需求：侧栏问题验证\n进展：已验证稀疏注意力在 Top-8% 下精度无损。',
+      agent: 'antigravity',
+      hasSession: true,
+    });
+
+    const unboundChildId = await store.transact((doc) => {
+      const child = branchChildNode(doc!, {
+        parentId: parentNodeRef,
+        title: 'Unbound child',
+        question: 'No chat yet',
+        contextSummary: '',
+      });
+      return { doc: child.doc, result: child.node.id };
+    });
+    const unboundRes = await summarize({
+      workspacePath: store.workspacePath,
+      treeId: before.treeId,
+      nodeRef: unboundChildId,
+    });
+    expect(unboundRes).toEqual({
+      ok: true,
+      summary: '',
+      agent: null,
+      hasSession: false,
+    });
+  });
 });

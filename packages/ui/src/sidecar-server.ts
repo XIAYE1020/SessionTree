@@ -17,12 +17,18 @@ import {
 import {
   AntigravityAdapter,
   acknowledgePanelSwitch,
+  loadWorkspaceRegistry,
   takePanelSwitch,
   persistRuntimeEndpointFromEnv,
   recordWorkspaceContext,
   resolveActiveWorkspace,
 } from '@session-tree/adapter-antigravity';
-import { desktopService, SessionTreeService } from '@session-tree/mcp-server';
+import {
+  desktopAdapter,
+  desktopService,
+  ensureAndOpenWebApp,
+  SessionTreeService,
+} from '@session-tree/mcp-server';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -92,6 +98,10 @@ function panelService(workspace: string, agent: unknown) {
 function createService(): { adapter: AntigravityAdapter; service: SessionTreeService } {
   const adapter = new AntigravityAdapter({ pluginDataDir });
   const service = new SessionTreeService(adapter, {
+    sourceAdapter: (host, path) =>
+      host === 'codex' || host === 'antigravity'
+        ? desktopAdapter(host, path, pluginDataDir)
+        : undefined,
     onWorkspaceActivity: async ({ workspacePath, conversationId, projectId }) => {
       await recordWorkspaceContext({
         workspacePath,
@@ -535,6 +545,75 @@ app.api('/api/branch-current', async (data) => {
       spawnSession: false,
     });
     return { ok: true, data: res.data };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+});
+
+app.api('/api/summarize-node', async (data) => {
+  try {
+    const workspacePath = asString(data.workspacePath);
+    const nodeRef = asString(data.nodeRef);
+    const expectedTreeId = asString(data.treeId);
+    if (!workspacePath || !nodeRef) {
+      return { ok: false, error: '缺少 workspacePath 或 nodeRef 参数。' };
+    }
+    const store = new SessionTreeStore(workspacePath);
+    const doc = await store.load();
+    if (!doc || (expectedTreeId && doc.treeId !== expectedTreeId)) {
+      return { ok: false, error: '目标问题树已变动，请刷新。' };
+    }
+    const node = resolveNodeRef(doc, nodeRef);
+    if (!node) {
+      return { ok: false, error: '未找到目标节点。' };
+    }
+    const session = getCurrentSession(node);
+    if (!session || (session.agentType !== 'antigravity' && session.agentType !== 'codex')) {
+      return { ok: true, summary: '', agent: session?.agentType ?? null, hasSession: !!session };
+    }
+    const sourceAdapter =
+      session.agentType === 'antigravity'
+        ? new AntigravityAdapter({ pluginDataDir })
+        : desktopAdapter('codex', workspacePath, pluginDataDir);
+    const raw = sourceAdapter.summarizeSession
+      ? await sourceAdapter.summarizeSession(session.sessionId).catch(() => '')
+      : '';
+    return {
+      ok: true,
+      summary: raw.trim(),
+      agent: session.agentType,
+      hasSession: true,
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+});
+
+app.api('/api/open-web', async (data) => {
+  try {
+    const workspacePath = asString(data.workspacePath);
+    const treeId = asString(data.treeId);
+    const nodeId = asString(data.nodeId);
+    if (workspacePath) {
+      await recordWorkspaceContext({ workspacePath, pluginDataDir }).catch(() => {});
+    }
+    const knownPaths = loadWorkspaceRegistry(pluginDataDir)
+      .workspaces.map((item) => (typeof item?.workspacePath === 'string' ? item.workspacePath : ''))
+      .filter(Boolean);
+    const fallbackServerPaths = Array.from(
+      new Set([
+        resolvePath(__dirname, '..', '..', '..', '..', 'dist', 'web', 'server.mjs'),
+        ...(workspacePath ? [join(workspacePath, 'dist', 'web', 'server.mjs')] : []),
+        ...knownPaths.map((ws) => join(ws, 'dist', 'web', 'server.mjs')),
+      ]),
+    );
+    const opened = await ensureAndOpenWebApp({
+      workspacePath: workspacePath || undefined,
+      treeId: treeId || undefined,
+      nodeId: nodeId || undefined,
+      fallbackServerPaths,
+    });
+    return { ok: true, ...opened };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }

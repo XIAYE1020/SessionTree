@@ -4,12 +4,28 @@ import { lstat, mkdir, readFile, realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
 import {
-  SessionTreeStore, buildNodeReplayPrompt, NodeStatusSchema, SESSION_TREE_DIR, writeFileAtomic,
+  SessionTreeStore, buildNodeReplayPrompt, getCurrentSession, NodeStatusSchema, SESSION_TREE_DIR, writeFileAtomic,
   type QuestionNode, type SessionBinding,
 } from '@session-tree/core';
 import { loadWorkspaceRegistry } from '@session-tree/adapter-antigravity';
 import { SessionTreeService } from '../service.js';
 import { desktopAdapter, desktopService, type DesktopOptions } from '../desktop-service.js';
+import {
+  allocateNotebookDirectory,
+  isNotebookWorkspace,
+  listExistingNotebooks,
+  loadOrCreateDemoTree,
+  resolveDemoWorkspaceDir,
+  resolveNotebooksDir,
+  type WebRuntimeRecord,
+} from './app-data.js';
+import {
+  runAgentDoctor,
+  runAgentSetup,
+  type AgentDoctorEnvironment,
+  type AgentTarget,
+} from './agent-doctor.js';
+import { pickNativeFolder, type FolderPickOutcome } from './folder-picker.js';
 
 const ref = z.string().regex(/^n_[0-9a-f]{8}$/);
 const treeId = z.string().regex(/^st_[0-9a-f]{8}$/);
@@ -29,7 +45,17 @@ const edit = target.extend({
 export interface WebOptions extends DesktopOptions {
   assets: string;
   workspaces: string[];
+  /** Captured once at startup, even if the installed package is replaced later. */
+  runtime?: Omit<WebRuntimeRecord, 'port'>;
   includeKnown?: boolean;
+  /** Base application data directory for default research notebooks and the isolated demo tree. */
+  appDataDir?: string;
+  /** Optional explicit override for the notebooks root directory. */
+  notebooksDir?: string;
+  /** Optional folder picker hook for headless tests or custom host integrations. */
+  pickFolder?: () => Promise<FolderPickOutcome>;
+  /** Optional environment overrides for agent health diagnostics and plugin setup. */
+  doctorEnv?: AgentDoctorEnvironment;
   /** Only the tray persists browser positions, separately from project and Agent data. */
   viewFile?: string;
 }
@@ -73,9 +99,26 @@ async function checkProject(path: string) {
 export async function createWebServer(options: WebOptions) {
   const projects = new Map<string, string>();
   const viewFile = options.viewFile;
+  const notebooksDir = options.notebooksDir ?? (options.appDataDir ? resolveNotebooksDir(options.appDataDir) : undefined);
+  const demoDir = options.appDataDir ? resolve(resolveDemoWorkspaceDir(options.appDataDir)) : undefined;
+  const pickFolder = options.pickFolder ?? (() => pickNativeFolder());
+  let pickingFolder: Promise<FolderPickOutcome> | null = null;
+  let runningSetup = false;
+  const doctorBaseEnv: AgentDoctorEnvironment = {
+    appDataDir: options.appDataDir,
+    assetsDir: options.assets,
+    pluginDataDir: options.pluginDataDir,
+    ...options.doctorEnv,
+  };
   const views = new Map<string, { selection: z.infer<typeof target> | null; viewedAt: number }>();
   let lastProject: string | undefined;
   let saving = Promise.resolve();
+  function isDemoFolder(folder: string) {
+    if (!demoDir) return false;
+    return process.platform === 'win32'
+      ? resolve(folder).toLowerCase() === demoDir.toLowerCase()
+      : resolve(folder) === demoDir;
+  }
   function registerFolder(folder: string) {
     for (const [key, known] of projects) if (known === folder) return key;
     const key = randomUUID();
@@ -113,14 +156,26 @@ export async function createWebServer(options: WebOptions) {
         if (typeof entry?.workspacePath === 'string') paths.add(entry.workspacePath);
       }
     }
+    for (const notebookPath of await listExistingNotebooks(notebooksDir)) {
+      paths.add(notebookPath);
+    }
     const folders = await Promise.all(Array.from(paths, async path => {
       const folder = await checkProject(path).catch(() => null);
+      if (!folder || isDemoFolder(folder)) return null;
       if (registered.has(path)) return folder === path ? folder : null;
-      return folder && new SessionTreeStore(folder).exists() ? folder : null;
+      return new SessionTreeStore(folder).exists() ? folder : null;
     }));
     const result = [];
     for (const path of new Set(folders)) {
-      if (path) result.push({ id: registerFolder(path), path, name: basename(path) || path });
+      if (path) {
+        const notebook = isNotebookWorkspace(notebooksDir, path);
+        result.push({
+          id: registerFolder(path),
+          path,
+          name: basename(path) || path,
+          ...(notebook ? { notebook: true } : {}),
+        });
+      }
     }
     return result;
   }
@@ -152,7 +207,69 @@ export async function createWebServer(options: WebOptions) {
     if (route === 'projects') {
       const available = await listProjects();
       const recent = available.find(p => p.id === lastProject);
-      return { projects: available, remember: !!viewFile, lastProject: recent?.id };
+      return { projects: available, remember: !!viewFile, lastProject: recent?.id, ...options.runtime };
+    }
+    if (route === 'projects/pick-folder') {
+      if (!pickingFolder) {
+        pickingFolder = pickFolder().finally(() => { pickingFolder = null; });
+      }
+      const outcome = await pickingFolder;
+      if (outcome.status !== 'selected') return outcome;
+      const id = await register(outcome.path);
+      return {
+        status: 'selected' as const,
+        id,
+        path: projects.get(id)!,
+        projects: await listProjects(),
+      };
+    }
+    if (route === 'notebooks/create') {
+      if (!notebooksDir) throw new Error('当前隔离运行模式未启用默认科研笔记空间。');
+      const input = z.object({
+        title,
+        question: z.string().trim().max(16000).optional(),
+      }).parse(body);
+      const notebookPath = await allocateNotebookDirectory(notebooksDir, input.title);
+      const service = new SessionTreeService(adapterFor('codex', notebookPath));
+      const rootQuestion = input.question || input.title;
+      const created = await service.createRoot({
+        workspacePath: notebookPath,
+        title: input.title,
+        question: rootQuestion,
+        treeTitle: input.title,
+      });
+      const id = await register(notebookPath);
+      return {
+        id,
+        path: notebookPath,
+        nodeId: (created.data.node as QuestionNode).id,
+        projects: await listProjects(),
+      };
+    }
+    if (route === 'demo') {
+      return { tree: await loadOrCreateDemoTree(options.appDataDir) };
+    }
+    if (route === 'agents/doctor') {
+      z.object({ targets: z.array(agent).min(1).max(2).optional() }).parse(body ?? {});
+      return runAgentDoctor(doctorBaseEnv);
+    }
+    if (route === 'agents/setup') {
+      const input = z.object({
+        targets: z.array(agent).min(1).max(2),
+        migrateMarketplace: z.boolean().optional(),
+      }).parse(body);
+      if (runningSetup) {
+        throw new Error('正在执行插件安装或修复，请稍候完成后再试。');
+      }
+      runningSetup = true;
+      try {
+        return await runAgentSetup(
+          { targets: input.targets as AgentTarget[], migrateMarketplace: input.migrateMarketplace },
+          doctorBaseEnv,
+        );
+      } finally {
+        runningSetup = false;
+      }
     }
     if (route === 'add-project') {
       const { path } = z.object({ path: z.string().trim().min(1).max(4096) }).parse(body);
@@ -196,7 +313,10 @@ export async function createWebServer(options: WebOptions) {
         ? selected.nodeId : undefined;
       return { tree, agy: await antigravity.isAvailable(), nativeForkAgents, lastNode };
     }
-    const service = new SessionTreeService(codex);
+    const service = new SessionTreeService(codex, {
+      sourceAdapter: (host, path) =>
+        host === 'codex' || host === 'antigravity' ? adapterFor(host, path) : undefined,
+    });
     if (route === 'root') {
       const input = z.object({ question, title }).parse(body);
       const result = await service.createRoot({ ...input, workspacePath });
@@ -226,6 +346,17 @@ export async function createWebServer(options: WebOptions) {
       return { nodeId, navigation: await runtime.open((data.session as SessionBinding).sessionId) };
     }
     if (route === 'replay') return { text: buildNodeReplayPrompt(doc, node) };
+    if (route === 'summarize') {
+      const session = getCurrentSession(node);
+      if (!session || (session.agentType !== 'codex' && session.agentType !== 'antigravity')) {
+        return { summary: '', agent: session?.agentType ?? null, hasSession: !!session };
+      }
+      const sourceAdapter = adapterFor(session.agentType, workspacePath);
+      const raw = sourceAdapter.summarizeSession
+        ? await sourceAdapter.summarizeSession(session.sessionId).catch(() => '')
+        : '';
+      return { summary: raw.trim(), agent: session.agentType, hasSession: true };
+    }
     if (route === 'edit') {
       const input = edit.parse(body);
       await service.updateNodeDetails({

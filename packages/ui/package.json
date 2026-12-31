@@ -1,6 +1,6 @@
 {
   "name": "@session-tree/ui",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Host-agnostic UI bridge and tree view contract for SessionTree (Sidecar, MCP App, and Web Viewer).",
   "license": "MIT",
   "type": "module",

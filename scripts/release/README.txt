@@ -18,7 +18,9 @@ Antigravity 安装后打开 SessionTree 侧栏，输入 /tree。若未显示，�
 独立网页可在终端中运行下方命令。把路径改为项目的绝对路径，按 Ctrl+C 停止。
   node dist/web/server.mjs --workspace="/path/to/project"
   http://127.0.0.1:3721/
-Windows x64 用户也可以单独下载 SessionTree-Setup-x64.exe 安装托盘和网页。
+Windows x64 用户推荐直接下载 SessionTree-Setup-x64.exe 一体化安装托盘、网页与双端插件（自带私有 Node.js，升级时自动退出旧托盘）。
+macOS / Linux 或已有 Node.js 20+ 的终端用户也可通过 GitHub 发布包直接启动。在命令末尾加上 setup 即可配置插件。
+  npx https://github.com/XIAYE1020/SessionTree/releases/download/v2.0.0/session-tree-2.0.0.tgz
 
 English
 Install Node.js 20 or newer and extract the entire archive to a permanent folder.
@@ -38,5 +40,7 @@ In Antigravity open the SessionTree panel and try /tree. Restart the host if nee
 To run the local web app, substitute an absolute project path. Stop with Ctrl+C.
   node dist/web/server.mjs --workspace="/path/to/project"
   http://127.0.0.1:3721/
-On Windows x64, SessionTree-Setup-x64.exe installs the tray and web app separately.
+On Windows x64, SessionTree-Setup-x64.exe installs the tray, web app, private Node.js, and optional agent plugins in one step (automatically stopping any older tray on upgrade).
+With Node.js 20+ you can also run the GitHub release directly. Append setup to configure plugins.
+  npx https://github.com/XIAYE1020/SessionTree/releases/download/v2.0.0/session-tree-2.0.0.tgz
 https://github.com/XIAYE1020/SessionTree/blob/main/README.en.md

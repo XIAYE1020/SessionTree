@@ -1,10 +1,10 @@
 {
   "name": "@session-tree/adapter-codex",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Codex desktop and CLI navigation and lifecycle hooks for SessionTree.",
   "license": "MIT",
   "type": "module",
-  "exports": { ".": "./src/index.ts", "./desktop": "./src/desktop.ts" },
+  "exports": { ".": "./src/index.ts", "./desktop": "./src/desktop.ts", "./cli": "./src/cli.ts" },
   "dependencies": {
     "@session-tree/core": "workspace:*"
   }

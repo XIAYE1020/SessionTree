@@ -8,17 +8,47 @@
 
 [最新版本](https://github.com/XIAYE1020/SessionTree/releases/latest) · [更新记录](./CHANGELOG.md) · [SHA-256 校验值](https://github.com/XIAYE1020/SessionTree/releases/latest/download/SHA256SUMS.txt)
 
-| 想用什么 | 下载 | 怎么安装 |
+| 平台与方式 | 下载 / 命令 | 说明 |
 | --- | --- | --- |
-| Windows x64 托盘和独立网页 | [SessionTree-Setup-x64.exe](https://github.com/XIAYE1020/SessionTree/releases/latest/download/SessionTree-Setup-x64.exe) | 双击安装到当前用户。自带 Node.js，无需管理员权限。安装完成后选择打开，或双击桌面快捷方式 |
-| Codex 桌面端和 CLI | [SessionTree-Plugins.zip](https://github.com/XIAYE1020/SessionTree/releases/latest/download/SessionTree-Plugins.zip) | 完整解压，Windows 下双击 `Install-Codex.cmd`，新开对话输入 `$session-tree:tree` |
-| Antigravity 侧栏与命令 | [同一个插件包](https://github.com/XIAYE1020/SessionTree/releases/latest/download/SessionTree-Plugins.zip) | 完整解压，Windows 下双击 `Install-Antigravity.cmd`，打开 SessionTree 侧栏。若未出现，请重启 Antigravity |
+| Windows x64 一体化安装包（推荐） | [SessionTree-Setup-x64.exe](https://github.com/XIAYE1020/SessionTree/releases/latest/download/SessionTree-Setup-x64.exe) | 双击安装到当前用户，无需管理员权限或系统 Node.js。同时安装托盘、独立网页并可选自动配置 Antigravity / Codex 插件；升级时自动停止旧托盘 |
+| macOS / Linux / 终端一键启动 | [session-tree-2.0.0.tgz](https://github.com/XIAYE1020/SessionTree/releases/download/v2.0.0/session-tree-2.0.0.tgz) | 需 Node.js 20+。复制下方命令即可直接启动，无需手动解压 |
+| 离线插件包（含桌面安装脚本） | [SessionTree-Plugins.zip](https://github.com/XIAYE1020/SessionTree/releases/latest/download/SessionTree-Plugins.zip) | 完整解压，Windows 下双击 `Install-Codex.cmd` / `Install-Antigravity.cmd` 或按下方命令安装 |
 
 Windows 安装器尚未进行代码签名。可以在下载目录用 PowerShell 运行 `Get-FileHash .\SessionTree-Setup-x64.exe`，与同版本的 `SHA256SUMS.txt` 核对。
 
-**只想浏览或编辑问题树？** 安装托盘就够了。第一次打开网页时选择项目，点「新建根问题」。准备分叉时再配置对应的 Agent，详见[使用网页](#使用网页)。关闭浏览器后服务会继续运行，可以从托盘菜单退出。开机自启动默认关闭。
+**第一次打开网页不知道怎么开始？** 安装后首次打开会自动展示交互式「示例课题树」与三步上手引导，无需先配客户端或输入文件夹路径：
+- 点击 **「选择本地文件夹」** 直接弹出系统原生文件夹选择框（Windows / macOS / Linux），一步打开项目；
+- 或点击 **「在默认科研笔记空间新建课题」**，只需输入课题名称即可在应用目录下开聊（Windows 位于 `%LOCALAPPDATA%\SessionTree\notebooks`，macOS / Linux 位于 `~/.session-tree/notebooks`）；
+- 点击顶栏 **「客户端体检」** 胶囊随时检测本机 Antigravity 与 Codex 状态并一键安装或修复（在 Windows 一体化安装包环境下无系统 Node.js 也会自动绑定内置私有 `node.exe`）。
 
-**要使用插件？** 先安装对应客户端和 [Node.js 20 或更高版本](https://nodejs.org/)。托盘内置的运行时仅供自身使用。插件包已编译好，无需 pnpm。macOS、Linux 或喜欢用终端的 Windows 用户可以在解压目录按需运行以下命令。
+**跨平台启动**（需 Node.js 20+）
+
+npm 注册表里的同名包属于其他项目。请用下面的 GitHub 发布地址直接启动，也可以下载、核验后在下载目录运行 `npx ./session-tree-2.0.0.tgz`。
+
+```bash
+npx https://github.com/XIAYE1020/SessionTree/releases/download/v2.0.0/session-tree-2.0.0.tgz
+```
+
+如果经常使用，可以安装到全局，之后直接运行 `session-tree`。
+
+```bash
+npm install --global https://github.com/XIAYE1020/SessionTree/releases/download/v2.0.0/session-tree-2.0.0.tgz
+session-tree
+
+# 指定端口或工作区启动（可用 --no-open 仅启动后台服务）
+session-tree --port=3721 --workspace="/path/to/project"
+
+# 一键检测并安装/修复本机 Antigravity 与 Codex 插件（支持 antigravity / codex / --all）
+session-tree setup
+
+# 检查 Node 运行时、Antigravity 在线连接与 Codex 登录/插件状态
+session-tree doctor
+
+# 停止后台网页服务
+session-tree stop
+```
+
+如果使用离线包 [SessionTree-Plugins.zip](https://github.com/XIAYE1020/SessionTree/releases/latest/download/SessionTree-Plugins.zip)，可在解压目录按需运行：
 
 ```bash
 # Codex 桌面端和 CLI 共用一个插件
@@ -27,13 +57,11 @@ node scripts/install-codex-plugin.mjs
 # Antigravity
 node scripts/install-antigravity-plugin.mjs --no-workspace
 
-# 也可以独立运行网页。把示例路径替换成项目的绝对路径
+# 也可以前台运行网页（Ctrl+C 停止）
 node dist/web/server.mjs --workspace="/path/to/project"
 ```
 
-前台运行后访问 [127.0.0.1:3721](http://127.0.0.1:3721/)，按 `Ctrl+C` 停止。Codex 需要支持插件的 CLI。两个插件可按需单独安装。
-
-**升级时**先从托盘退出，再运行新安装器。Codex 会把解压目录中的 `plugins/` 注册为本地插件源，请保留该目录。升级时解压到原位置，重新运行已选插件的安装脚本。以前从源码安装的用户请在原仓库更新并[重新构建](#从源码构建)。已有问题树无需手工迁移。
+**升级时**，Windows 用户直接运行新版 `SessionTree-Setup-x64.exe`，安装器会关闭旧托盘、清理残留后台并替换文件。终端用户从[最新版本](https://github.com/XIAYE1020/SessionTree/releases/latest)复制新版 CLI 地址，重新运行上面的启动或安装命令。新版 CLI 启动时会在原端口更新旧版后台。需要更新插件时，在启动命令末尾加上 `setup`。离线 ZIP 用户请解压到原目录后重新运行安装脚本。已有 `schemaVersion: 1` 问题树无需手工迁移。
 
 ## 问题树如何共享
 
@@ -43,8 +71,11 @@ node dist/web/server.mjs --workspace="/path/to/project"
 
 ---
 
-## ✨ 核心特性（v1.0.0）
+## ✨ 核心特性（v2.0.0）
 
+- **零门槛冷启动与一体化安装**：Windows `SessionTree-Setup-x64.exe` 整合托盘、网页、私有 Node.js 与双端插件一键安装（升级自动优雅退出旧托盘）；macOS / Linux 支持 `npx` 一键拉起网页与安装插件；首次打开提供交互式示例课题树、系统原生文件夹选择器与免目录默认科研笔记空间。
+- **客户端可视化体检中心**：网页顶栏实时探测本机 Node.js、Antigravity 在线状态与 Codex CLI / 登录 / 插件源完整性，支持一键安装、迁移持久插件源、热刷新及无系统 Node.js 时自动绑定内置 `node.exe`。
+- **去命令化日常交互与大屏直达**：在网页或侧栏将节点切为「已解决 / 已搁置」时自动展开内联结题卡并零 Token 预提炼结论草稿；Antigravity 侧栏顶栏点击「网页导图」即可直达大屏思维导图并精准定位当前节点；双端 Skill 与规则全面增强自然语言口语触发（完全兼容 `/subq`、`/back`、`/tree` 与 `$session-tree:*`）。
 - **独立网页版**可以切换项目，用列表或导图浏览问题树。从任意节点分叉，选择 Agent，自动发送子问题并打开新对话。
 - **同一 Agent 用原生 Fork**。网页、侧栏和两个客户端的分叉命令都从父节点当前对话继承历史，只发送新问题。跨 Agent 时压缩当前讨论，再新建对话。
 - **Antigravity 侧栏**和网页版共用列表、导图和问题详情。侧栏用左侧竖线标明宿主当前对话，选中的问题有独立底色。还可以绑定当前对话、将已有对话挂为子问题，或预览关联文件。
@@ -68,7 +99,7 @@ node dist/web/server.mjs --workspace="/path/to/project"
 - 菜单顶部显示服务状态和实际地址。默认使用 `127.0.0.1:3721`，端口占用时自动换用空闲端口。点击「复制网页地址」即可在其他浏览器打开。
 - 「退出 SessionTree」会等待正在处理的请求和 Codex 首轮任务完成。退出不影响开机自启动设置。未提交的草稿仅保存在当前标签页。
 
-升级前请先退出托盘。更多细节见[启动与托盘设计](docs/startup.md)。
+升级时直接运行新版 `SessionTree-Setup-x64.exe`，安装器会自动关闭旧托盘。更多细节见[启动与托盘设计](docs/startup.md)。
 
 ### 使用网页
 
@@ -182,10 +213,10 @@ pnpm run build
 | 命令 | 用途 |
 | --- | --- |
 | `pnpm run web` | 在前台运行网页。默认地址为 [127.0.0.1:3721](http://127.0.0.1:3721/)，按 `Ctrl+C` 停止 |
-| `pnpm run install:tray` | 安装到当前 Windows 用户，创建桌面和开始菜单快捷方式。更新前请先退出托盘 |
+| `pnpm run install:tray` | 从源码安装到当前 Windows 用户，创建桌面和开始菜单快捷方式。手动更新流程见[源码安装](docs/startup.md) |
 | `pnpm run install:codex` | 安装本地插件。需要支持 `codex plugin marketplace add` 和 `codex plugin add` 的 CLI |
 | `pnpm run install:agy` | 复制插件到 `~/.gemini/config/plugins/session-tree` 并尝试刷新正在运行的服务 |
-| `pnpm run package:release` | 在 Windows x64 上生成安装器、插件 ZIP 和校验文件到 `dist/release/`。需要官方签名的 x64 Node.js 和联网获取对应的校验值、许可证 |
+| `pnpm run package:release` | 在 Windows x64 上生成安装器、插件 ZIP、CLI 压缩包和校验文件到 `dist/release/`。需要 npm、官方签名的 x64 Node.js，并联网获取校验值和许可证 |
 
 也可以将构建后的 `plugins/antigravity` 手动复制为 `%USERPROFILE%\.gemini\config\plugins\session-tree`，在 Antigravity 中通过 `customization://session-tree` 查看状态。
 
@@ -245,6 +276,7 @@ SessionTree/
 - [x] **v0.1**：核心数据层、MCP 服务器、`/subq` · `/back` · `/tree` Skill 命令、父子结论自动同步 Hook、可点击跳转的 `.session-tree/TREE.md` 导出、Antigravity 一键安装插件包。
 - [x] **v0.2**：基于 Antigravity UI Plugin Sidecar 的右侧常驻交互式问题树面板（点击节点秒切对话、当前会话实时高亮、已删除对话自动巡检解绑与一键新建续接对话）。
 - [x] **[v1.0.0](CHANGELOG.md#100---2026-12-30)** 支持 Codex 桌面端和 CLI，独立网页与 Antigravity 侧栏共用列表和导图。可从任意节点分叉到 Codex 或 Antigravity，Windows 托盘支持后台启动和恢复浏览位置。
+- [x] **[v2.0.0](CHANGELOG.md#200---2026-12-31)** 零门槛体验升级：Windows 一体化安装升级器、跨平台 `npx` CLI、原生文件夹选择与默认笔记空间、可视化客户端体检中心、内联结题预提炼与侧栏大屏直达。
 - [ ] 适配 Claude Code、Gemini CLI、Cursor 等更多 Agent。
 
 ---

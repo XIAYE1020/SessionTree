@@ -14,6 +14,8 @@
     <div class="identity"><span class="st-brand" data-icon="brand"></span><span class="wordmark">SessionTree</span></div>
     <button id="workspace" class="plain" aria-label="切换项目"><span data-icon="folder"></span><b id="project">选择项目</b><span data-icon="down"></span></button>
     <div class="spacer"></div>
+    <button id="doctor" hidden type="button" class="doctor-pill" title="客户端连接体检与插件安装" aria-label="客户端连接体检与插件安装"></button>
+    <button id="open-web" hidden type="button" class="plain web-map-btn" title="在浏览器大屏打开网页导图并定位当前节点" aria-label="打开网页导图"><span data-icon="globe"></span><span class="web-map-label">网页导图</span></button>
     <span id="sync" role="status">连接中</span>
     <button id="open-md" hidden class="plain square" data-icon="file" title="打开 TREE.md" aria-label="打开 TREE.md"></button>
     <button id="refresh" class="plain square" data-icon="refresh" title="刷新问题树" aria-label="刷新问题树"></button>
@@ -21,6 +23,7 @@
   </header>
   <main>
     <section class="panel explorer">
+      <div id="onboarding" class="onboarding" hidden role="region" aria-label="新手三步上手引导"></div>
       <div class="top">
         <div class="row">
           <h1>问题树</h1><span id="tree-name" hidden></span>
@@ -39,6 +42,19 @@
     </section>
     <aside class="panel inspector" id="inspector" hidden>
       <div id="detail"></div>
+      <form id="conclude" hidden aria-labelledby="conclude-label">
+        <div class="row composer-heading">
+          <label id="conclude-label" for="conclude-draft" class="row"></label>
+          <span id="conclude-node"></span>
+          <button type="button" class="plain square" id="collapse-conclude" data-icon="x" title="取消 (Esc)" aria-label="关闭结题卡片"></button>
+        </div>
+        <div id="conclude-hint" class="conclude-hint" role="status" hidden></div>
+        <textarea id="conclude-draft" rows="3" maxlength="32000" placeholder="沉淀核心结论、关键依据或搁置原因（可直接修改预提炼草稿）…"></textarea>
+        <div class="row conclude-actions">
+          <button id="conclude-save" type="submit" class="primary">确认保存</button>
+          <button id="conclude-skip" type="button">跳过直接标记</button>
+        </div>
+      </form>
       <form id="compose" hidden aria-labelledby="composer-label">
         <div class="row composer-heading">
           <label id="composer-label" for="draft" class="row"><span data-icon="branch"></span>分叉子问题</label>

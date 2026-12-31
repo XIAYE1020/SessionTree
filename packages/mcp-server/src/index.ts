@@ -10,6 +10,26 @@ import { createSessionTreeMcpServer } from './server.js';
 export * from './service.js';
 export * from './desktop-service.js';
 export * from './server.js';
+export {
+  resolveBundledAppDir,
+  resolveSessionTreeAppDataDir,
+  resolveWebRuntimePath,
+  readWebRuntimeRecord,
+  writeWebRuntimeRecord,
+  removeWebRuntimeRecord,
+  removeWebRuntimeRecordSync,
+  type WebRuntimeRecord,
+} from './web/app-data.js';
+export {
+  buildWebFocusUrl,
+  ensureAndOpenWebApp,
+  openExternalWebUrl,
+  probeSessionTreeWeb,
+  stopLocalWebService,
+  type EnsureAndOpenWebOptions,
+  type EnsureAndOpenWebResult,
+  type WebFocusTarget,
+} from './web/web-launcher.js';
 
 function parseCliArg(prefix: string): string | undefined {
   for (const arg of process.argv.slice(2)) {

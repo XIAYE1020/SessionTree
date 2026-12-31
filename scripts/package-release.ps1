@@ -1,4 +1,4 @@
-# Run on Windows x64 after pnpm run build. Only named files enter either download.
+# Run on Windows x64 after pnpm run build. Include the CLI tarball in the release checksums.
 $ErrorActionPreference = 'Stop'
 # pnpm launched by PowerShell 7 also passes its module path to Windows PowerShell.
 if ($PSVersionTable.PSEdition -eq 'Desktop') { $env:PSModulePath = "$PSHOME\Modules;$env:PSModulePath" }
@@ -101,6 +101,7 @@ if ([IO.File]::ReadAllText("$dist\NODE-LICENSE.txt") -notmatch 'Node.js') { thro
 
 $tray = @{
     'scripts/install-windows-tray.mjs' = 'scripts/install-windows-tray.mjs'
+    'dist/agent-doctor.mjs' = 'dist/agent-doctor.mjs'
     'dist/web/SessionTree.exe' = 'dist/web/SessionTree.exe'
     'dist/web/node.exe' = $node
     'dist/web/NODE-LICENSE.txt' = "$dist\NODE-LICENSE.txt"
@@ -108,14 +109,30 @@ $tray = @{
     'dist/web/THIRD-PARTY-NOTICES.txt' = "$dist\web-notices.txt"
 }
 foreach ($path in $web) { $tray[$path] = $path }
-Write-BundleNotices @('dist/web/server.mjs') "$dist\web-notices.txt"
+foreach ($path in $plugins) {
+    if ($path -like 'plugins/*') {
+        $tray["dist/web/$path"] = $path
+    }
+}
+Write-BundleNotices ($tray.Keys | Where-Object { $_ -like '*.mjs' }) "$dist\web-notices.txt"
 New-SessionTreeArchive "$dist\payload.zip" $tray
 $compiler = Join-Path $env:SystemRoot 'Microsoft.NET\Framework\v4.0.30319\csc.exe'
 $setup = "$output\SessionTree-Setup-x64.exe"
 & $compiler /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll "/win32icon:$PSScriptRoot\windows\session-tree.ico" "/resource:$dist\payload.zip,payload.zip" "/out:$setup" "$dist\SessionTree.AssemblyInfo.cs" "$PSScriptRoot\windows\Setup.cs"
 if ($LASTEXITCODE) { throw 'Failed to build Windows setup.' }
 
-$sums = foreach ($asset in @($setup, "$output\SessionTree-Plugins.zip")) {
+# The public registry name is taken. Ship a versioned npx target with this release.
+$cliName = "session-tree-$version.tgz"
+$cli = Join-Path $output $cliName
+Push-Location -LiteralPath (Join-Path $root 'packages\cli')
+try {
+    $packed = & npm.cmd pack --pack-destination $output --silent
+    if ($LASTEXITCODE -or ($packed | Select-Object -Last 1) -ne $cliName -or !(Test-Path -LiteralPath $cli)) {
+        throw 'Failed to pack the versioned SessionTree CLI.'
+    }
+} finally { Pop-Location }
+
+$sums = foreach ($asset in @($setup, "$output\SessionTree-Plugins.zip", $cli)) {
     (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + [IO.Path]::GetFileName($asset)
 }
 [IO.File]::WriteAllLines("$output\SHA256SUMS.txt", [string[]]$sums, $utf8)

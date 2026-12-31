@@ -1,6 +1,6 @@
 {
   "name": "session-tree",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "在 Codex 桌面端和 CLI 里管理问题树，分叉子问题、保存结论并续接讨论。",
   "skills": "./skills/",
   "mcpServers": "./.mcp.json",

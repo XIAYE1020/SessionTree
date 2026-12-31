@@ -1,0 +1,37 @@
+{
+  "name": "session-tree",
+  "version": "2.0.0",
+  "description": "Tree-structured academic research discussions for Codex, Antigravity, and standalone web.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "session-tree": "./bin/session-tree.mjs"
+  },
+  "scripts": {
+    "prepack": "node scripts/prepack.mjs"
+  },
+  "files": [
+    "bin/session-tree.mjs",
+    "dist/cli.mjs",
+    "dist/web/",
+    "LICENSE",
+    "THIRD-PARTY-NOTICES.txt",
+    "README.md"
+  ],
+  "keywords": [
+    "session-tree",
+    "codex",
+    "antigravity",
+    "mcp",
+    "research",
+    "ai-agents"
+  ],
+  "homepage": "https://github.com/XIAYE1020/SessionTree",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/XIAYE1020/SessionTree.git"
+  }
+}

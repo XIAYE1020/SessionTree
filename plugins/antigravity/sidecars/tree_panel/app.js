@@ -429,6 +429,14 @@
           agent: input.agent, expectedSource: input.expectedSource, nodeOnly: input.nodeOnly,
         });
         break;
+      case 'summarize':
+        result = await postJson('/api/summarize-node', target);
+        if (!result.ok) return { summary: '', agent: null, hasSession: false };
+        return {
+          summary: result.summary || '',
+          agent: result.agent || null,
+          hasSession: !!result.hasSession,
+        };
       case 'switch':
       case 'open':
       case 'restore':
@@ -469,6 +477,16 @@
     },
     openMarkdown() {
       if (this.markdownUri) window.sidecar.ui.toggleAuxPane({ tabType: 'fileView', uri: this.markdownUri });
+    },
+    async openWeb(selection) {
+      const workspacePath = state.snap?.workspacePath || state.selectedWorkspace || '';
+      const res = await postJson('/api/open-web', {
+        workspacePath,
+        treeId: selection?.treeId || state.snap?.tree?.treeId || '',
+        nodeId: selection?.nodeId || state.snap?.activeNodeId || '',
+      });
+      if (!res.ok) throw new Error(res.error || '未能打开本地网页导图。');
+      return res;
     },
     async copy(tree, node) {
       // Use the live click gesture in the cross-origin host. Return text for manual copy on failure.

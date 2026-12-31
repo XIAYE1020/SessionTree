@@ -1,6 +1,6 @@
 {
   "name": "session-tree-monorepo",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "description": "Tree-structured academic research discussion tool for AI coding and research agents (Antigravity and beyond).",
   "license": "MIT",

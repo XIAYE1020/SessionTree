@@ -3,13 +3,17 @@ name: back
 description: >-
   Conclude or park the current subquestion node, write a distilled conclusion
   summary back to the SessionTree, and provide a clickable link to jump back to
-  the parent conversation. Activate when the user invokes /back or asks to wrap
-  up a subquestion, record its conclusion, or return to the parent question.
+  the parent conversation. Activate when the user invokes /back or naturally
+  asks in everyday language to conclude, mark resolved, shelve/park the current
+  question, write findings back to the tree, or return to the parent thread
+  (e.g. "结论定下来了，记回问题树并回主问题", "这个问题解决了，写回结论", "这段先搁置吧，以后再看，先回主线").
 ---
 
-# Conclude Subquestion & Return to Parent (`/back`)
+# Conclude Subquestion & Return to Parent (`/back` or Natural Language)
 
-Use this procedure when the user runs `/back [optional note or instruction]` or asks to finish/park the current question node and return to the parent research thread.
+Use this procedure when the user runs `/back [optional note or instruction]` or naturally asks to conclude/resolve or park/shelve the current research node, record the conclusion to the question tree, and/or return to the parent research thread.
+
+> **Guardrail against false triggers**: Only run this procedure when the user clearly intends to **conclude or park a SessionTree question node** (or return to the parent thread) in the current turn. Ordinary conversational requests such as *"总结一下上面这段代码/刚才的回复"* (asking for an in-chat recap without resolving the node) or quoted/historical mentions of `/back` must **NOT** call `st_resolve_node`.
 
 ## Inputs from System Context
 

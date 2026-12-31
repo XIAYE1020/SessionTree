@@ -246,18 +246,25 @@ export class SessionTreeService {
     }
   }
 
+  private adapterForSession(agent: AgentType, workspacePath: string): AgentAdapter | undefined {
+    if (this.adapter.agentType === agent) return this.adapter;
+    return this.opts.sourceAdapter?.(agent, workspacePath);
+  }
+
   private async syncRenumberedSessionTitles(
     doc: SessionTreeDocument,
     renumbered: RenumberedNodeInfo[],
+    workspacePath: string,
   ): Promise<void> {
     if (renumbered.length === 0) return;
     await Promise.all(
       renumbered.map(async ({ nodeId }) => {
         const n = doc.nodes[nodeId];
         if (!n) return;
-        const session = getCurrentSession(n, this.agentType);
-        if (!session) return;
-        await this.adapter.updateSessionMeta(session.sessionId, {
+        const session = getCurrentSession(n);
+        const targetAdapter = session ? this.adapterForSession(session.agentType, workspacePath) : undefined;
+        if (!session || !targetAdapter) return;
+        await targetAdapter.updateSessionMeta(session.sessionId, {
           title: formatNodeSessionTitle(n),
           tags: buildNodeTags(doc.treeId, n.displayCode, n.tags),
           groupId: doc.treeId,
@@ -378,7 +385,7 @@ export class SessionTreeService {
       paths: { jsonPath: store.jsonPath, markdownPath: store.markdownPath },
     }));
 
-    await this.syncRenumberedSessionTitles(doc, renumberedNodes);
+    await this.syncRenumberedSessionTitles(doc, renumberedNodes, params.workspacePath);
 
     let metaSynced = false;
     if (sessionId) {
@@ -554,7 +561,7 @@ export class SessionTreeService {
       };
     });
 
-    await this.syncRenumberedSessionTitles(committed.doc, committed.renumberedNodes);
+    await this.syncRenumberedSessionTitles(committed.doc, committed.renumberedNodes, params.workspacePath);
     if (spawnedSession && !committed.reused) {
       if (existingChildId || preview.node.displayCode !== committed.node.displayCode) {
         await this.adapter.updateSessionMeta(spawnedSession.sessionId, {
@@ -658,9 +665,12 @@ export class SessionTreeService {
     });
 
     // Update current session title to reflect ✅ or ⏸️ status
-    const targetSessionId = getCurrentSession(node, this.agentType)?.sessionId;
-    if (targetSessionId) {
-      await this.adapter.updateSessionMeta(targetSessionId, {
+    const activeSession = getCurrentSession(node);
+    const targetAdapter = activeSession
+      ? this.adapterForSession(activeSession.agentType, params.workspacePath)
+      : undefined;
+    if (activeSession && targetAdapter) {
+      await targetAdapter.updateSessionMeta(activeSession.sessionId, {
         title: formatNodeSessionTitle(node),
         ...(params.archiveSession ? { archived: true } : {}),
       });
@@ -949,11 +959,14 @@ export class SessionTreeService {
       return { doc: updated.doc, result: updated };
     });
 
-    // Update only a session belonging to this host.
+    // Update the node's active session title (✅ / ⏸️ prefix) via its owning agent adapter.
     if (params.title !== undefined || params.status !== undefined) {
-      const session = getCurrentSession(node, this.agentType);
-      if (session) {
-        await this.adapter.updateSessionMeta(session.sessionId, {
+      const session = getCurrentSession(node);
+      const targetAdapter = session
+        ? this.adapterForSession(session.agentType, params.workspacePath)
+        : undefined;
+      if (session && targetAdapter) {
+        await targetAdapter.updateSessionMeta(session.sessionId, {
           title: formatNodeSessionTitle(node),
         });
       }
@@ -1110,7 +1123,7 @@ export class SessionTreeService {
       },
     );
 
-    await this.syncRenumberedSessionTitles(doc, renumberedNodes);
+    await this.syncRenumberedSessionTitles(doc, renumberedNodes, params.workspacePath);
 
     return {
       markdown: `🗑️ **已从问题树中移除节点 \`[${targetSnapshot.displayCode}] ${targetSnapshot.title}\`**${deletedNodeIds.length > 1 ? `（含 ${deletedNodeIds.length - 1} 个子节点）` : ''}（版本：\`rev ${doc.revision}\`）`,

@@ -25,10 +25,13 @@ async function installedDesktopCli(): Promise<string | undefined> {
   return desktopCli;
 }
 
+export type CodexCliCommand = Command;
+
 export async function resolveWindowsCodex(
   env: NodeJS.ProcessEnv = process.env,
   exists = isFile,
   lookup = installedDesktopCli,
+  nodeExecutable = process.execPath,
 ): Promise<Command> {
   const configured = env.SESSION_TREE_CODEX_PATH?.trim();
   const valid = (path?: string): path is string =>
@@ -47,7 +50,7 @@ export async function resolveWindowsCodex(
     // npm installs a .cmd shim on Windows. Run its JS entry point without a shell.
     if (exists(win32.join(directory, 'codex.cmd'))) {
       const entry = win32.join(directory, 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
-      if (exists(entry)) return { file: process.execPath, args: [entry] };
+      if (exists(entry)) return { file: nodeExecutable, args: [entry] };
     }
   }
   const desktop = await lookup().catch(() => undefined);

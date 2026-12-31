@@ -1,7 +1,7 @@
 {
   "name": "session-tree",
   "displayName": "SessionTree",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Tree-structured academic research discussions: branch subquestions into independent conversations (/subq), write conclusions back (/back), and navigate the inquiry tree (/tree).",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
